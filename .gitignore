@@ -3,3 +3,7 @@ node_modules/
 home/
 data/
 *.log
+
+# Local-only brief and API scratch file; never publish.
+prompt.md
+requests.http

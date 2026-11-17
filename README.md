@@ -51,6 +51,8 @@ Node 24, git, the GitHub CLI (git uses it for github.com credentials), the Docke
 
 Every endpoint except `GET /` and `GET /health` needs `Authorization: Bearer <API_TOKEN>`. Bodies are JSON. Errors look like `{"error": {"code": "...", "message": "..."}}`. `GET /` describes the API in JSON, so an agent can learn it without this file.
 
+For VS Code REST Client, open [requests.http](requests.http) and click **Send Request** above an example. It covers every endpoint and reads `API_TOKEN` from your local `.env`; use the same token configured on the server. Adjust `baseUrl` for your server (Docker: `8064`, local development: `3000`). Run `createSession` before the session examples, and copy a pending prompt ID into `promptId` before answering it. Send only one answer example per prompt. Keep real tokens in `.env`, which is gitignored.
+
 | Method and path | Body / query | What it does |
 |---|---|---|
 | `GET /health` | | `{ok, activeSessions, maxActiveSessions}` |

@@ -40,8 +40,6 @@ Dockerfile changes: build the image and check `claude --version`, `gh
 
 ## Conventions
 
-- Keep it small: no web framework, no validation library, one runtime dependency.
-  Ask before adding a dependency.
 - TypeScript that Node can strip (no `enum`, `namespace`, parameter
   properties); `import type`; `.ts` extensions in imports.
 - Comments explain why.
