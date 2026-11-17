@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Claude Code Runner</title>
+  <!-- A prompt chevron and a cursor: "hand a job to a terminal, from anywhere". -->
+  <rect width="512" height="512" rx="112" fill="#1b2337"/>
+  <path d="M150 168 L262 256 L150 344" fill="none" stroke="#f2b443" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="286" y="312" width="112" height="38" rx="19" fill="#7fb5b5"/>
+  <circle cx="366" cy="166" r="24" fill="#e9edf2"/>
+</svg>

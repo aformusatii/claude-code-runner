@@ -1,9 +1,31 @@
 node_modules/
+dist/
+dev-dist/
+coverage/
+*.tsbuildinfo
 .env
-home/
-data/
-*.log
+.env.local
+
+# SQLite database files (the data/ folder itself is kept via .gitkeep)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+.DS_Store
+
+# Machine-specific compose additions (see docker-compose.override.example.yml)
+docker-compose.override.yml
 
 # Local-only brief and API scratch file; never publish.
 prompt.md
 requests.http
+
+# Runner home (contains Claude/gh credentials) and SQLite data.
+home/
+data/

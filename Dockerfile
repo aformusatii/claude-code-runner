@@ -1,21 +1,45 @@
-# claude-code-runner: an HTTP API that runs Claude Code (Agent SDK) in project folders.
-# Runs as "node" (uid 1000). Docker access comes from the host socket plus
-# group_add (see compose.yaml); there is no init system and no root at runtime.
-FROM node:24-bookworm-slim
+# syntax=docker/dockerfile:1
 
+# ---------------------------------------------------------------------------
+# Stage 1: install all dependencies and build the web app.
+# ---------------------------------------------------------------------------
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+
+# Copy only the manifests first, so the `npm ci` layer is cached until a
+# dependency actually changes.
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+# better-sqlite3 ships prebuilt binaries for linux-x64/arm64 (glibc), so no
+# compiler toolchain is needed here (see "allowScripts" in package.json).
+RUN npm ci --no-audit --no-fund
+
+COPY . .
+RUN npm run build \
+ && npm prune --omit=dev
+
+# ---------------------------------------------------------------------------
+# Stage 2: the runtime image. Production dependencies, the API source (Node
+# runs the .ts files directly), migrations and the built web app.
+# ---------------------------------------------------------------------------
+FROM node:24-bookworm-slim AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Tools Claude Code reaches for while working on projects.
-# build-essential + python3: native npm modules (better-sqlite3, ...) and scripts.
+# Tools Claude Code reaches for while working on projects, plus an interactive
+# shell for the owner. build-essential + python3 keep native project scripts
+# working inside the container.
 RUN apt-get update -y && \
     apt-get install -y --no-install-recommends \
         ca-certificates curl wget git gnupg openssh-client jq ripgrep less procps unzip zip \
         python3 python3-venv python3-pip build-essential && \
     rm -rf /var/lib/apt/lists/*
 
-# Docker CLI + compose plugin (client only, talks to the mounted host socket) and GitHub CLI.
-# The gh keyring is checked against GitHub's published key fingerprints.
-# git uses gh for https://github.com credentials, so `gh auth login` (or GH_TOKEN) is enough for push.
+# Docker CLI + compose plugin (client only, talks to the mounted host socket)
+# and GitHub CLI. The gh keyring is checked against GitHub's published key
+# fingerprints. git uses gh for https://github.com credentials, so
+# `gh auth login` (or GH_TOKEN) is enough for push.
 RUN install -d -m 0755 /etc/apt/keyrings && \
     curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && \
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
@@ -37,23 +61,38 @@ RUN install -d -m 0755 /etc/apt/keyrings && \
     docker --version && docker compose version && gh --version && \
     rm -rf /var/lib/apt/lists/*
 
-WORKDIR /app
-COPY package.json package-lock.json ./
-# The SDK ships the Claude Code binary for this platform as an optional dependency.
-# Linking it as `claude` gives a CLI (for `claude /login`, `claude setup-token`)
-# that is always the same version the SDK drives.
-RUN npm ci --omit=dev && npm cache clean --force && \
-    ln -s "$(ls -d /app/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude | head -n1)" /usr/local/bin/claude && \
-    claude --version
-COPY src ./src
-
-USER node
-ENV HOME=/home/node \
-    NODE_ENV=production \
+ENV NODE_ENV=production \
     PORT=3000 \
+    HOST=0.0.0.0 \
+    HOME=/home/node \
     WORKSPACE_ROOT=/opt/workspace \
     DATA_DIR=/home/node/.claude-code-runner
+
+WORKDIR /app
+COPY --from=build /app/package.json ./
+COPY --from=build /app/package-lock.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/packages/shared/package.json ./packages/shared/
+COPY --from=build /app/packages/shared/src ./packages/shared/src
+COPY --from=build /app/apps/api/package.json ./apps/api/
+COPY --from=build /app/apps/api/src ./apps/api/src
+COPY --from=build /app/apps/api/drizzle ./apps/api/drizzle
+COPY --from=build /app/apps/web/dist ./apps/web/dist
+
+# The SDK ships the Claude Code binary for this platform as an optional
+# dependency. Linking it as `claude` gives the owner `claude /login`,
+# `claude setup-token` and a version that always matches the SDK.
+RUN ln -s "$(ls -d /app/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude | head -n1)" /usr/local/bin/claude && \
+    claude --version && \
+    mkdir -p /home/node/.claude-code-runner && \
+    chown -R node:node /home/node/.claude-code-runner /app
+
+USER node
+
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s \
-    CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
-CMD ["node", "src/server.ts"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+
+# server.ts applies pending migrations before it starts listening.
+CMD ["node", "apps/api/src/server.ts"]

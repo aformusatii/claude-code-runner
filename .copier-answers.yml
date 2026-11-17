@@ -1,0 +1,10 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v1.0.0
+_src_path: gh:aformusatii/tpl-node-webapp
+github_owner: aformusatii
+github_repo: claude-code-runner
+project_description: Run Claude Code sessions in your project folders, from a voice
+    assistant, an MCP client or the browser.
+project_slug: claude-code-runner
+project_title: Claude Code Runner
+short_name: Runner
