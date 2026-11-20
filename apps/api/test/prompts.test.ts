@@ -1,15 +1,25 @@
 import assert from 'node:assert/strict';
 import { describe, expect, it } from 'vitest';
-import {
-  buildPrompt,
-  clipOneLine,
-  clipText,
-  describeTool,
-  toPermissionResult,
-} from '../src/engine/prompts.ts';
+import { answerToPrompt, buildPrompt, clipOneLine, clipText, describeTool } from '../src/engine/prompts.ts';
 import { loadConfig } from '../src/env.ts';
 
 const base = { id: 'p_1', sessionId: 's_1', project: 'x' };
+
+const single = {
+  question: 'Which hosts?',
+  header: 'Hosts',
+  multiSelect: false,
+  options: [{ label: 'a', description: '' }],
+};
+const multi = {
+  question: 'Which hosts?',
+  header: 'Hosts',
+  multiSelect: true,
+  options: [
+    { label: 'a', description: '' },
+    { label: 'b', description: '' },
+  ],
+};
 
 describe('prompt helpers', () => {
   it('describeTool gives a short readable action', () => {
@@ -26,31 +36,50 @@ describe('prompt helpers', () => {
     expect(clipText('x'.repeat(30), 10)).toHaveLength(10);
   });
 
-  it('multi-select answers are joined; free text goes in "response"', () => {
-    const input = {
-      questions: [
-        {
-          question: 'Which hosts?',
-          header: 'Hosts',
-          multiSelect: true,
-          options: [{ label: 'a' }, { label: 'b' }],
-        },
-      ],
-    };
-    const prompt = buildPrompt(base, 'AskUserQuestion', input, undefined);
-    assert.deepEqual(toPermissionResult(prompt, input, { answers: [['a', 'b']] }), {
-      behavior: 'allow',
-      updatedInput: { ...input, answers: { 'Which hosts?': 'a, b' } },
-    });
-    assert.deepEqual(toPermissionResult(prompt, input, { text: 'all of them' }), {
-      behavior: 'allow',
-      updatedInput: { ...input, response: 'all of them' },
-    });
-    assert.deepEqual(toPermissionResult(prompt, input, { allow: false }), {
-      behavior: 'deny',
+  it('builds a permission prompt with the harness label', () => {
+    const prompt = buildPrompt(
+      base,
+      { kind: 'permission', tool: 'Bash', input: { command: 'df -h' } },
+      'Claude',
+    );
+    assert.equal(prompt.kind, 'permission');
+    assert.equal(prompt.text, 'Claude wants to run: df -h');
+    assert.equal(prompt.tool, 'Bash');
+    assert.deepEqual(prompt.input, { command: 'df -h' });
+  });
+
+  it('builds a question prompt from parsed questions', () => {
+    const prompt = buildPrompt(base, { kind: 'question', questions: [single] }, 'Claude');
+    assert.equal(prompt.kind, 'question');
+    assert.equal(prompt.text, 'Which hosts? Options: a.');
+    assert.deepEqual(prompt.questions, [single]);
+  });
+
+  it('answerToPrompt validates and normalises a neutral answer', () => {
+    const permission = buildPrompt(base, { kind: 'permission', tool: 'Bash', input: {} }, 'Claude');
+    assert.deepEqual(answerToPrompt(permission, { allow: true }), { kind: 'allow' });
+    assert.deepEqual(answerToPrompt(permission, { allow: false }), {
+      kind: 'deny',
       message: 'The user declined.',
     });
-    expect(() => toPermissionResult(prompt, input, { answers: [''] })).toThrow(/non-empty/);
+    assert.deepEqual(answerToPrompt(permission, { allow: false, message: 'no' }), {
+      kind: 'deny',
+      message: 'no',
+    });
+    assert.throws(() => answerToPrompt(permission, { answers: ['x'] }), /allow/);
+
+    const question = buildPrompt(base, { kind: 'question', questions: [multi] }, 'Claude');
+    assert.deepEqual(answerToPrompt(question, { answers: [['a', 'b']] }), {
+      kind: 'answers',
+      answers: [['a', 'b']],
+    });
+    assert.deepEqual(answerToPrompt(question, { answers: ['a'] }), { kind: 'answers', answers: ['a'] });
+    assert.deepEqual(answerToPrompt(question, { text: 'all of them' }), {
+      kind: 'text',
+      text: 'all of them',
+    });
+    assert.throws(() => answerToPrompt(question, { answers: [''] }), /non-empty/);
+    assert.throws(() => answerToPrompt(question, { answers: [] }), /exactly 1 item/);
   });
 });
 
@@ -70,15 +99,47 @@ describe('configuration', () => {
     assert.equal(config.maxBudgetUsd, 2.5);
   });
 
-  it('never allows bypass over MCP, and validates the mode list', () => {
-    const config = loadConfig({
+  it('drops bypass from MCP modes unless opted in, and validates the mode list', () => {
+    const dropped = loadConfig({
       API_TOKEN: 'x'.repeat(20),
       MCP_PERMISSION_MODES: 'default,bypassPermissions,plan',
     });
-    assert.deepEqual(config.mcpPermissionModes, ['default', 'plan']);
+    assert.deepEqual(dropped.mcpPermissionModes, ['default', 'plan']);
+
+    const kept = loadConfig({
+      API_TOKEN: 'x'.repeat(20),
+      ALLOW_BYPASS_PERMISSIONS: 'true',
+      MCP_PERMISSION_MODES: 'default,bypassPermissions,plan',
+    });
+    assert.deepEqual(kept.mcpPermissionModes, ['default', 'bypassPermissions', 'plan']);
+
     assert.throws(
       () => loadConfig({ API_TOKEN: 'x'.repeat(20), MCP_PERMISSION_MODES: 'default,nope' }),
       /MCP_PERMISSION_MODES/,
+    );
+  });
+
+  it('validates the harness list and default', () => {
+    const config = loadConfig({
+      API_TOKEN: 'x'.repeat(20),
+      DEFAULT_HARNESS: 'claude',
+      ENABLED_HARNESSES: 'claude',
+    });
+    assert.equal(config.defaultHarness, 'claude');
+    assert.deepEqual(config.enabledHarnesses, ['claude']);
+
+    // opencode is enabled by default now, so it is a valid default too.
+    const opencode = loadConfig({ API_TOKEN: 'x'.repeat(20), DEFAULT_HARNESS: 'opencode' });
+    assert.equal(opencode.defaultHarness, 'opencode');
+    assert.deepEqual(opencode.enabledHarnesses, ['claude', 'opencode']);
+
+    assert.throws(
+      () => loadConfig({ API_TOKEN: 'x'.repeat(20), DEFAULT_HARNESS: 'codex' }),
+      /DEFAULT_HARNESS/,
+    );
+    assert.throws(
+      () => loadConfig({ API_TOKEN: 'x'.repeat(20), ENABLED_HARNESSES: '' }),
+      /ENABLED_HARNESSES/,
     );
   });
 });

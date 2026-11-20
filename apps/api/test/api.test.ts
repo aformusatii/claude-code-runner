@@ -125,6 +125,31 @@ describe('a session', () => {
   });
 });
 
+describe('permission modes', () => {
+  it('a bypass session blocks questions and tells Claude to decide', async () => {
+    const { request, fake } = await app(async () => 'ok', { allowBypassPermissions: true });
+    const created = await request('POST', '/api/sessions', {
+      prompt: 'x',
+      permissionMode: 'bypassPermissions',
+    });
+    assert.equal(created.status, 201);
+    await until(request, (created.body as { id: string }).id, 'idle');
+    assert.deepEqual(fake.calls[0]!.disallowedTools, ['AskUserQuestion']);
+    assert.equal(fake.calls[0]!.allowDangerouslySkipPermissions, true);
+    assert.match((fake.calls[0]!.systemPrompt as { append: string }).append, /nobody is answering questions/);
+  });
+
+  it('a default session keeps questions and the plain system prompt', async () => {
+    const { request, fake } = await app(async () => 'ok');
+    const created = await request('POST', '/api/sessions', { prompt: 'x' });
+    assert.equal(created.status, 201);
+    await until(request, (created.body as { id: string }).id, 'idle');
+    assert.equal(fake.calls[0]!.disallowedTools, undefined);
+    assert.equal(fake.calls[0]!.allowDangerouslySkipPermissions, false);
+    assert.equal((fake.calls[0]!.systemPrompt as { append: string }).append, 'test');
+  });
+});
+
 describe('prompts', () => {
   it('a permission request waits for an answer, then Claude continues', async () => {
     const { request } = await app(async (_text, { ask }) => {

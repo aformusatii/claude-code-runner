@@ -12,7 +12,7 @@ export function PromptNotifier() {
     if (!lastPrompt) return;
     if (window.location.pathname.includes(`/s/${lastPrompt.sessionId}`)) return;
     const project = lastPrompt.project === '.' ? 'the workspace' : lastPrompt.project;
-    toast(`${lastPrompt.prompt.kind === 'permission' ? 'Claude needs approval' : 'Claude asks a question'}`, {
+    toast(`${lastPrompt.prompt.kind === 'permission' ? 'Agent needs approval' : 'Agent asks a question'}`, {
       id: `prompt-${lastPrompt.prompt.id}`,
       description: `${project}: ${lastPrompt.prompt.text}`,
       duration: 15_000,

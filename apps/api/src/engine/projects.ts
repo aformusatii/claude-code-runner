@@ -40,6 +40,12 @@ export async function resolveProject(
   }
 
   let candidate = path.join(realRoot, name);
+  // "The repositories folder" names the workspace root itself: voice callers
+  // say it when they want a new project created there (2026-11-20). A real
+  // folder of that name inside the root still wins.
+  if (!(await exists(candidate)) && name.toLowerCase() === path.basename(realRoot).toLowerCase()) {
+    return { project: '.', cwd: realRoot };
+  }
   if (!(await exists(candidate)) && !name.includes('/')) {
     const match = (await listProjects(realRoot)).find(
       (entry) => entry.name.toLowerCase() === name.toLowerCase(),

@@ -72,7 +72,7 @@ function EventListInner({
           return (
             <div key={event.seq} className="group flex items-center gap-2 text-xs text-muted-foreground">
               <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1">Claude asked: {event.text}</span>
+              <span className="min-w-0 flex-1">Agent asked: {event.text}</span>
               <Timestamp at={event.at} />
             </div>
           );
@@ -117,7 +117,7 @@ function EventListInner({
             <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground [animation-delay:-0.1s]" />
             <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground" />
           </span>
-          <span className="min-w-0 truncate">{lastText || 'Claude is working…'}</span>
+          <span className="min-w-0 truncate">{lastText || 'Agent is working…'}</span>
         </div>
       ) : null}
 

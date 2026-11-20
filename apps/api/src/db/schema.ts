@@ -3,9 +3,9 @@ import { sql } from 'drizzle-orm';
 import { check, index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 /**
- * A session is the durable half of a conversation: Claude Code's resume id,
+ * A session is the durable half of a conversation: the harness's resume id,
  * the visible state, and who started it. Open prompts are deliberately not
- * here; each one is a live `canUseTool` promise and dies with the process.
+ * here; each one is a live prompt promise and dies with the process.
  */
 export const sessions = sqliteTable(
   'sessions',
@@ -21,7 +21,11 @@ export const sessions = sqliteTable(
     model: text('model'),
     maxTurns: integer('max_turns'),
     maxBudgetUsd: real('max_budget_usd'),
-    claudeSessionId: text('claude_session_id'),
+    // The harness that runs this session. A plain string (no CHECK) so adding a
+    // harness later never needs a table rebuild; the service validates it.
+    harness: text('harness').notNull().default('claude'),
+    // The harness's own session id (resume key); renamed from claude_session_id.
+    harnessSessionId: text('harness_session_id'),
     lastText: text('last_text'),
     lastResultOk: integer('last_result_ok', { mode: 'boolean' }),
     lastResultText: text('last_result_text'),
@@ -78,3 +82,16 @@ export type SessionRow = typeof sessions.$inferSelect;
 export type NewSessionRow = typeof sessions.$inferInsert;
 export type SessionEventRow = typeof sessionEvents.$inferSelect;
 export type NewSessionEventRow = typeof sessionEvents.$inferInsert;
+
+/**
+ * A small key/value store for runner-owned settings (e.g. the per-harness
+ * default model). Deliberately separate from sessions; the harness credentials
+ * themselves live in the harness's own store, never here.
+ */
+export const settings = sqliteTable('settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+});
+
+export type SettingRow = typeof settings.$inferSelect;
+export type NewSettingRow = typeof settings.$inferInsert;

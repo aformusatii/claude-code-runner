@@ -87,6 +87,13 @@ RUN ln -s "$(ls -d /app/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/clau
     mkdir -p /home/node/.claude-code-runner && \
     chown -R node:node /home/node/.claude-code-runner /app
 
+# The OpenCode CLI, pinned so the runner's HTTP/SSE client matches exactly. Its
+# own data/config live under DATA_DIR/opencode (the persistent home volume), set
+# by the opencode harness's child env, so the owner's credentials persist and
+# never leak into the image.
+RUN npm install -g @opencode/cli@2.3.0 --no-audit --no-fund && \
+    opencode --version
+
 USER node
 
 EXPOSE 3000

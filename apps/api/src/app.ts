@@ -6,6 +6,7 @@ import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
 import type { Service } from './engine/service.ts';
 import type { Config } from './env.ts';
+import { createHarnessRoutes } from './features/harnesses/harnesses.routes.ts';
 import { createHealthRoutes } from './features/health/health.routes.ts';
 import { createProjectRoutes } from './features/projects/projects.routes.ts';
 import { createPromptRoutes } from './features/prompts/prompts.routes.ts';
@@ -35,27 +36,29 @@ export type AppOptions = {
 const OVERVIEW = {
   name: 'claude-code-runner',
   about:
-    'Runs Claude Code sessions in project folders. Start a session with a prompt, then follow it with GET /api/stream, poll it, or receive webhooks. ' +
-    'When Claude asks a question or wants permission, the session status is "waiting" and the prompt is listed; answer it to let Claude continue. ' +
+    'Runs coding agent sessions in project folders. Start a session with a prompt, then follow it with GET /api/stream, poll it, or receive webhooks. ' +
+    'When the agent asks a question or wants permission, the session status is "waiting" and the prompt is listed; answer it to let the agent continue. ' +
     'The same session engine is available through the REST API, the MCP endpoint at /mcp and the web app at /.',
   auth: 'Authorization: Bearer <API_TOKEN> on every /api endpoint except GET /api and GET /api/health, and on /mcp',
   endpoints: [
     ['GET /api', 'This description.'],
     ['GET /api/health', 'Runner status and the permission modes a new session may use.'],
-    ['GET /api/projects', 'Folders Claude can work in. Use a name as "project".'],
+    ['GET /api/projects', 'Folders the agent can work in. Use a name as "project".'],
     [
       'POST /api/sessions',
-      '{"prompt": "...", "project"?: "name", "permissionMode"?, "model"?, "maxTurns"?, "maxBudgetUsd"?, "source"?: "web|api"} → the session (201)',
+      '{"prompt": "...", "project"?: "name", "harness"?: "claude|opencode", "permissionMode"?, "model"?, "maxTurns"?, "maxBudgetUsd"?, "source"?: "web|api"} → the session (201)',
     ],
     ['GET /api/sessions', 'All sessions, newest first. ?status=running|waiting|idle|stopped|failed'],
+    ['GET /api/harnesses', 'The available agent harnesses and their capabilities.'],
+    ['GET /api/harnesses/:id/models', 'The models a harness accepts.'],
     [
       'GET /api/sessions/:id',
       'Status, pending prompts, lastText (progress), lastResult (the answer of the finished turn).',
     ],
-    ['GET /api/sessions/:id/events', '?after=<seq>&wait=<seconds, max 60> → what Claude did (long-poll).'],
+    ['GET /api/sessions/:id/events', '?after=<seq>&wait=<seconds, max 60> → what the agent did (long-poll).'],
     [
       'POST /api/sessions/:id/messages',
-      '{"text": "...", "interrupt"?: true} → continue; queued if Claude is busy.',
+      '{"text": "...", "interrupt"?: true} → continue; queued if the agent is busy.',
     ],
     ['POST /api/sessions/:id/stop', 'Stop the running turn; the conversation can be continued later.'],
     ['DELETE /api/sessions/:id', 'Stop and forget the session.'],
@@ -68,11 +71,11 @@ const OVERVIEW = {
     ['/mcp', 'MCP Streamable HTTP endpoint with tools for the same sessions.'],
   ].map(([route, does]) => ({ route, does })),
   statuses: {
-    running: 'Claude is working',
-    waiting: 'Claude waits for an answer to a prompt',
+    running: 'The agent is working',
+    waiting: 'The agent waits for an answer to a prompt',
     idle: 'turn finished, read lastResult; send a message to continue',
     stopped: 'stopped by a user',
-    failed: 'Claude Code crashed or could not start, see error',
+    failed: 'The agent crashed or could not start, see error',
   },
 };
 
@@ -161,6 +164,7 @@ export function createApp({
 
   app.get('/api', (c) => c.json(OVERVIEW));
   app.route('/api/health', createHealthRoutes(service));
+  app.route('/api/harnesses', createHarnessRoutes(service));
   app.route('/api/projects', createProjectRoutes(service));
   app.route('/api/sessions', createSessionRoutes(service));
   app.route('/api/prompts', createPromptRoutes(service));

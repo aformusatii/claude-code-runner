@@ -21,7 +21,8 @@
     "db:generate": "npm run db:generate -w @app/api",
     "db:migrate": "npm run db:migrate -w @app/api",
     "db:studio": "npm run db:studio -w @app/api",
-    "icons": "npm run icons -w @app/web"
+    "icons": "npm run icons -w @app/web",
+    "smoke:opencode": "node scripts/smoke-opencode.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.15",

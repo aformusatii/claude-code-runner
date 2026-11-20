@@ -28,7 +28,7 @@ test('starts a session, shows it working live, and answers a permission', async 
   await expect(page.getByText('Done', { exact: true })).toBeVisible();
 
   // A follow-up continues the same conversation.
-  await page.getByPlaceholder(/Message Claude/).fill('and memory?');
+  await page.getByPlaceholder(/Message the agent/).fill('and memory?');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByText('Done: and memory?')).toBeVisible({ timeout: 10_000 });
 });
@@ -62,7 +62,7 @@ test('shows working live, queues, interrupts, stops and deletes', async ({ page 
   await expect(page.getByText('Working', { exact: true })).toBeVisible();
 
   // No Refresh: the status is live through SSE.
-  await page.getByPlaceholder(/Message Claude/).fill('follow up');
+  await page.getByPlaceholder(/Message the agent/).fill('follow up');
   await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByText('1 message queued')).toBeVisible();
   await expect(page.getByText('Done: slow job', { exact: true })).toBeVisible({ timeout: 10_000 });
@@ -70,7 +70,7 @@ test('shows working live, queues, interrupts, stops and deletes', async ({ page 
   // A fresh slow turn, to interrupt before it finishes.
   await startSession(page, 'slow job again', 'homelab');
   await expect(page.getByText('Working', { exact: true })).toBeVisible();
-  await page.getByPlaceholder(/Message Claude/).fill('do this instead');
+  await page.getByPlaceholder(/Message the agent/).fill('do this instead');
   await page.getByRole('button', { name: 'Interrupt and send' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Interrupt and send' }).click();
   await expect(page.getByText('Done: do this instead', { exact: true })).toBeVisible({ timeout: 10_000 });

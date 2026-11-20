@@ -94,6 +94,7 @@ For a local run, put at least `API_TOKEN=dev-token-1234567890` in `.env` (or exp
 | `npm run test:e2e` | Playwright against a production build with a fake Claude, 3 viewports |
 | `npm run db:generate` | Generate a migration after editing `apps/api/src/db/schema.ts` |
 | `npm run icons` | Regenerate PWA icons from `apps/web/public/logo.svg` |
+| `npm run smoke:opencode` | Opt-in check against the real local `opencode` (isolated temp dir); not in CI |
 
 The **fake Claude** lives in `apps/api/test/helpers.ts` and is reachable only from the tests and `e2e/server.ts`; the production entry has no switch for it.
 
@@ -208,7 +209,7 @@ Origin guard: a request with an `Origin` header is refused unless it is in `MCP_
 | Tool | Input | Does |
 |---|---|---|
 | `list_projects` | `query?` | folders Claude can work in (text lists up to 10) |
-| `start_session` | `task`, `project?`, `permissionMode?`, `model?` | starts a session and returns its handle at once |
+| `start_session` | `task`, `project?`, `permissionMode?`, `model?` (`sonnet`, `opus` or `haiku`) | starts a session and returns its handle at once |
 | `list_sessions` | `status?`, `project?`, `limit?` | waiting first, then newest; one line each |
 | `get_session` | `session` (id or project) | status, open prompts, latest answer, cost, last activity |
 | `answer_prompt` | `promptId` + `allow`/`answers`/`text` | same rules as REST |
@@ -217,7 +218,11 @@ Origin guard: a request with an `Origin` header is refused unless it is in `MCP_
 
 Every tool returns one to three short plain sentences that can be read aloud, including the ids to pass back, plus `structuredContent` and an `outputSchema`. Errors are `isError: true` with a readable message.
 
-**Not exposed over MCP:** `delete_session` (a voice command must not erase history) and `bypassPermissions` (whatever `ALLOW_BYPASS_PERMISSIONS` says). `MCP_PERMISSION_MODES` (default `default,plan,acceptEdits`) lists what `start_session` accepts.
+**Not exposed over MCP:** `delete_session` (a voice command must not erase history). `bypassPermissions` is exposed over MCP only when the deployment opts in: it must be listed in `MCP_PERMISSION_MODES` **and** `ALLOW_BYPASS_PERMISSIONS=true`. Listed without the flag, it is dropped at startup (with one warning). `MCP_PERMISSION_MODES` (default `default,plan,acceptEdits`) lists what `start_session` accepts, and the tool's `permissionMode` parameter is an enum of exactly those modes.
+
+A `start_session` call that **omits** `permissionMode` never escalates: it uses `PERMISSION_MODE` when that is a non-`bypassPermissions` mode in the MCP list, otherwise `default` when listed, otherwise the first listed non-bypass mode (bypass only when it is the sole mode). Bypass must be requested explicitly.
+
+**The `dontAsk` trap:** in the Claude Agent SDK, `dontAsk` means "never prompt, and deny every tool that is not pre-approved". A `dontAsk` session can read and plan but effectively cannot edit files or run commands, so it is not for building things. For a task that must change something, use `acceptEdits` (commands still ask) or the opt-in `bypassPermissions`.
 
 A session can be named by id or by project folder. A project name resolves to its most recently updated session; an unknown or ambiguous name lists the candidates in one sentence.
 
@@ -237,6 +242,35 @@ With `WEBHOOK_URL` set, the runner POSTs JSON (with `Authorization: Bearer <WEBH
 **Why `prompt_closed`:** a voice assistant may have announced "Claude asks: may I restart Grafana?" and be waiting for a spoken answer. If the person answered on the phone, or the prompt timed out, the voice assistant must drop that pending question and not ask again.
 
 Delivery is retried (1 s, 5 s, 20 s) and never blocks Claude. Everything is also available by polling.
+
+---
+
+## Harnesses
+
+A session runs on an **agent harness**: `claude` (the Agent SDK) or `opencode` (a
+supervised `opencode serve` child). The runner's conversation machinery — one
+message per turn, prompts and timeouts, status, persistence, restart — is shared;
+each harness only translates its own events and permission prompts into that
+vocabulary.
+
+| Harness | Model id | Permission modes |
+|---|---|---|
+| `claude` | `sonnet`, `opus`, `haiku` | all six |
+| `opencode` | `provider/model` (e.g. `deepseek/deepseek-chat`) | all six, mapped to runner-generated OpenCode agents |
+
+The harness is chosen per session (`harness` on `POST /api/sessions`, the
+new-session form's picker, or MCP `start_session`), and listed by
+`GET /api/harnesses`. The permission modes you can pick are filtered by what the
+harness supports, and `GET /api/harnesses/:id/models` lists its models.
+
+### First-time OpenCode setup
+
+OpenCode needs a provider key (e.g. DeepSeek). In the web app, open **Settings →
+Harnesses → OpenCode** and paste a key; the runner forwards it straight to
+OpenCode's own auth store and never stores, logs or returns it. The key lives
+under the runner's data dir (`DATA_DIR/opencode`), isolated from your global
+`~/.config/opencode` and `~/.local/share/opencode`. Until a provider is
+configured, the new-session form points you at Settings.
 
 ---
 
@@ -267,13 +301,16 @@ A `401` sends you back to Connect. A non-JSON answer (for example an SSO login p
 | `DATABASE_PATH` | `DATA_DIR/runner.db` | SQLite file (created; migrations run at startup) |
 | `MAX_ACTIVE_SESSIONS` | `3` | sessions with a live Claude process; more gets `429 TOO_MANY_ACTIVE` |
 | `PROMPT_TIMEOUT_MINUTES` | `120` | unanswered prompts are declined after this |
-| `PERMISSION_MODE` | `default` | default for new sessions: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions` |
-| `ALLOW_BYPASS_PERMISSIONS` | `false` | must be `true` to allow `bypassPermissions` |
+| `PERMISSION_MODE` | `default` | default for new REST/web sessions: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions` (bypass also needs `ALLOW_BYPASS_PERMISSIONS=true`) |
+| `ALLOW_BYPASS_PERMISSIONS` | `false` | must be `true` to use `bypassPermissions` anywhere (REST, web or MCP) |
 | `DEFAULT_MODEL`, `MAX_TURNS`, `MAX_BUDGET_USD` | unset | per-session defaults |
 | `SYSTEM_PROMPT_APPEND` | voice-friendly text | appended to Claude Code's system prompt |
 | `WEBHOOK_URL`, `WEBHOOK_TOKEN` | unset | see [Webhook](#webhook) |
-| `MCP_PERMISSION_MODES` | `default,plan,acceptEdits` | modes `start_session` accepts; bypass is always removed |
+| `MCP_PERMISSION_MODES` | `default,plan,acceptEdits` | modes `start_session` accepts; `bypassPermissions` counts only when `ALLOW_BYPASS_PERMISSIONS=true`, otherwise it is dropped at startup with a warning |
 | `MCP_ALLOWED_ORIGINS` | empty | comma-separated browser origins allowed to call `/mcp` |
+| `ENABLED_HARNESSES` | `claude,opencode` | which agent harnesses are offered (`claude`, `opencode`) |
+| `DEFAULT_HARNESS` | `claude` | the harness used when a caller omits one |
+| `OPENCODE_PATH` | `opencode` on `PATH` | path to the OpenCode CLI (pinned `@opencode/cli@2.3.0` in the image) |
 | `CLAUDE_PATH` | bundled binary | use another `claude` executable |
 | `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` | unset | Claude login |
 | `GH_TOKEN`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | unset | GitHub access and commit identity for Claude |
@@ -300,7 +337,7 @@ Claude Code reads its own settings, `CLAUDE.md`, skills and MCP servers from the
 - Whoever holds `API_TOKEN` can make Claude do anything Claude can do. **The Docker socket is root on the host.** Keep the port on your LAN or behind an authenticating proxy, never publish it without one.
 - The API token and webhook token are removed from Claude's environment (`childEnv`).
 - The web app has a strict CSP; Claude's Markdown is rendered without raw HTML (`react-markdown` + `remark-gfm`, no `rehype-raw`, no `dangerouslySetInnerHTML`).
-- MCP has an origin allowlist, never offers deletion, and never offers bypass permissions.
+- MCP has an origin allowlist, never offers deletion, and offers `bypassPermissions` only when `ALLOW_BYPASS_PERMISSIONS=true` and `MCP_PERMISSION_MODES` lists it.
 - Project paths never escape `WORKSPACE_ROOT` (realpath check).
 - Behind SSO on a public address, two logins apply: SSO first, then the runner's token. `/mcp` is not meant for the public address.
 - `.env` and `home/` hold credentials. Both are gitignored and dockerignored.
@@ -310,6 +347,9 @@ Claude Code reads its own settings, `CLAUDE.md`, skills and MCP servers from the
 ## Dependencies beyond the template
 
 - `@anthropic-ai/claude-agent-sdk` (pinned) — drives Claude Code.
+- `@opencode/cli` (pinned `2.3.0`, Docker image only) — the OpenCode CLI the
+  runner's typed HTTP/SSE client talks to. It is installed in the image, not as
+  an npm dependency of the app, because the runner speaks to it over HTTP.
 - `@modelcontextprotocol/server` 2.4.x — the MCP endpoint.
 - `@modelcontextprotocol/client` 2.4.x (dev only) — MCP tests.
 - `react-markdown` + `remark-gfm` — safe Markdown in the web app.

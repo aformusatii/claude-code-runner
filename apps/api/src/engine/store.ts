@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { PermissionMode, SessionEvent, SessionSource, SessionView, TurnResult } from '@app/shared';
 import { and, asc, desc, eq, gt, lte, max } from 'drizzle-orm';
 import type { Db } from '../db/client.ts';
-import { type SessionRow, sessionEvents, sessions } from '../db/schema.ts';
+import { type SessionRow, sessionEvents, sessions, settings } from '../db/schema.ts';
 
 const MAX_EVENTS_PER_SESSION = 2_000;
 
@@ -90,6 +90,23 @@ export function createStore(db: Db) {
           ...(row.ok === null ? {} : { ok: row.ok }),
         }));
     },
+
+    // Runner-owned key/value settings (e.g. a per-harness default model). Harness
+    // credentials live in the harness's own store, never here.
+    getSetting(key: string): string | undefined {
+      return db.select().from(settings).where(eq(settings.key, key)).get()?.value;
+    },
+
+    setSetting(key: string, value: string): void {
+      db.insert(settings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: settings.key, set: { value } })
+        .run();
+    },
+
+    deleteSetting(key: string): void {
+      db.delete(settings).where(eq(settings.key, key)).run();
+    },
   };
 }
 
@@ -120,7 +137,10 @@ function rowToView(row: SessionRow): SessionView {
       kind: row.sourceKind,
       ...(row.sourceClient ? { client: row.sourceClient } : {}),
     },
-    claudeSessionId: row.claudeSessionId,
+    harness: row.harness,
+    harnessSessionId: row.harnessSessionId,
+    // Deprecated alias: only meaningful for claude sessions, null otherwise.
+    claudeSessionId: row.harness === 'claude' ? row.harnessSessionId : null,
     prompts: [],
     queuedMessages: 0,
     lastText: row.lastText,
@@ -143,7 +163,8 @@ function viewToRow(view: SessionView): SessionRow {
     model: view.options.model ?? null,
     maxTurns: view.options.maxTurns ?? null,
     maxBudgetUsd: view.options.maxBudgetUsd ?? null,
-    claudeSessionId: view.claudeSessionId,
+    harness: view.harness,
+    harnessSessionId: view.harnessSessionId,
     lastText: view.lastText,
     lastResultOk: view.lastResult?.ok ?? null,
     lastResultText: view.lastResult?.text ?? null,
@@ -203,6 +224,8 @@ export function importSessionsJson(db: Db, dataDir: string): number {
             ...(typeof options.maxBudgetUsd === 'number' ? { maxBudgetUsd: options.maxBudgetUsd } : {}),
           },
           source: { kind: 'api' } satisfies SessionSource,
+          harness: 'claude',
+          harnessSessionId: typeof record.claudeSessionId === 'string' ? record.claudeSessionId : null,
           claudeSessionId: typeof record.claudeSessionId === 'string' ? record.claudeSessionId : null,
           prompts: [],
           queuedMessages: 0,

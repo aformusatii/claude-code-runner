@@ -80,13 +80,17 @@ export const sessionViewSchema = z.object({
   updatedAt: z.string(),
   options: sessionOptionsSchema,
   source: sessionSourceSchema,
-  /** Claude Code's own session id (resume key); null until the first turn starts. */
+  /** The harness that runs this session (e.g. "claude" or "opencode"). */
+  harness: z.string(),
+  /** The harness's own session id (resume key); null until the first turn starts. */
+  harnessSessionId: z.string().nullable(),
+  /** Deprecated alias of harnessSessionId; the harness id for claude, null otherwise. */
   claudeSessionId: z.string().nullable(),
   /** Questions and permission requests waiting for an answer. */
   prompts: z.array(promptSchema),
-  /** Messages sent while Claude was busy; they run after the current turn. */
+  /** Messages sent while the agent was busy; they run after the current turn. */
   queuedMessages: z.number().int().nonnegative(),
-  /** Claude's latest text, useful as progress while it works. */
+  /** The agent's latest text, useful as progress while it works. */
   lastText: z.string().nullable(),
   /** The answer of the last finished turn. */
   lastResult: turnResultSchema.nullable(),
@@ -107,6 +111,7 @@ const optionalText = z.preprocess(
 export const createSessionInputSchema = z.object({
   prompt: z.string().trim().min(1, '"prompt" is required (a non-empty string)'),
   project: optionalText,
+  harness: optionalText,
   permissionMode: permissionModeSchema.optional(),
   model: optionalText,
   maxTurns: z.number().int().positive().optional(),

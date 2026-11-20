@@ -7,6 +7,7 @@ import { queryKeys } from './keys.ts';
 export type CreateSessionBody = {
   prompt: string;
   project?: string;
+  harness?: string;
   permissionMode?: string;
   model?: string;
   maxTurns?: number;

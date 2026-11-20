@@ -1,8 +1,12 @@
 import { createApp } from './app.ts';
 import type { Db } from './db/client.ts';
 import { createBus } from './engine/bus.ts';
+import { createClaudeHarness, type QueryFn } from './engine/harness/claude.ts';
+import { createOpenCodeHarness } from './engine/harness/opencode/index.ts';
+import { type OpenCodeBackend, OpenCodeServer } from './engine/harness/opencode/server.ts';
+import { createHarnessRegistry } from './engine/harness/registry.ts';
 import { createService } from './engine/service.ts';
-import { type QueryFn, SessionManager } from './engine/session.ts';
+import { SessionManager } from './engine/session.ts';
 import { createStore } from './engine/store.ts';
 import type { Config } from './env.ts';
 import { createStreamHub } from './features/stream/stream-hub.ts';
@@ -11,25 +15,35 @@ import { attachWebhook } from './webhook/webhook.ts';
 
 /**
  * Wires the runner once: bus → store → engine → service → webhook, SSE, MCP
- * and the Hono app. Tests build the same runtime with a fake `queryFn`.
+ * and the Hono app. Tests build the same runtime with a fake `queryFn` (the
+ * claude harness's test double) and a fake opencode backend.
  */
 export function createRunner({
   db,
   config,
   queryFn,
+  opencodeBackend,
   webDistDir,
   fetchFn,
 }: {
   db: Db;
   config: Config;
   queryFn: QueryFn;
+  opencodeBackend?: OpenCodeBackend;
   webDistDir?: string;
   fetchFn?: typeof fetch;
 }) {
   const bus = createBus();
   const store = createStore(db);
-  const manager = new SessionManager(config, queryFn, store, bus);
-  const service = createService({ manager, config });
+  const opencodeServer = config.enabledHarnesses.includes('opencode')
+    ? (opencodeBackend ?? new OpenCodeServer(config))
+    : undefined;
+  const harnesses = createHarnessRegistry(config, [
+    createClaudeHarness(config, queryFn),
+    ...(opencodeServer ? [createOpenCodeHarness(config, opencodeServer)] : []),
+  ]);
+  const manager = new SessionManager(config, harnesses, store, bus);
+  const service = createService({ manager, config, harnesses, store, opencode: opencodeServer });
   const hub = createStreamHub({ bus, service });
   const mcp = createRunnerMcpHandler(service, config);
   const unattachWebhook = attachWebhook({
@@ -59,9 +73,11 @@ export function createRunner({
     mcp,
     shutdown(): void {
       // Close SSE first, then mark live turns idle with the restart note and
-      // abort the Claude processes. The next start resumes from the DB.
+      // abort the agent processes, then stop harnesses (e.g. the opencode child).
+      // The next start resumes from the DB.
       hub.closeAll();
       manager.stopAll();
+      harnesses.shutdown();
       unattachWebhook();
     },
   };

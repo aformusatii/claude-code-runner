@@ -4,6 +4,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type DatabaseConnection, openDatabase } from '../src/db/client.ts';
 import { runMigrations } from '../src/db/migrate.ts';
+import type { Config } from '../src/env.ts';
 import { createRunner, type Runner } from '../src/runtime.ts';
 import { fakeQuery, TOKEN, type TurnScript, testConfig, waitFor } from './helpers.ts';
 
@@ -17,8 +18,8 @@ type Harness = {
 
 let harness: Harness;
 
-async function startMcp(script: TurnScript = defaultScript) {
-  const config = testConfig();
+async function startMcp(script: TurnScript = defaultScript, configOverrides: Partial<Config> = {}) {
+  const config = testConfig(configOverrides);
   const connection = openDatabase(':memory:');
   runMigrations(connection.db);
   const fake = fakeQuery(script);
@@ -85,6 +86,7 @@ describe('MCP endpoint', () => {
     expect(names).toEqual([
       'answer_prompt',
       'get_session',
+      'list_harnesses',
       'list_projects',
       'list_sessions',
       'send_message',
@@ -205,43 +207,94 @@ describe('MCP endpoint', () => {
     expect(idle.lastResult?.text).toContain('servarr');
   });
 
-  it('refuses bypassPermissions even when REST allows it', async () => {
-    await harness.close();
-    const config = testConfig({ allowBypassPermissions: true, permissionMode: 'bypassPermissions' });
-    const connection = openDatabase(':memory:');
-    runMigrations(connection.db);
-    const fake = fakeQuery(defaultScript);
-    const runner = createRunner({ db: connection.db, config, queryFn: fake.fn });
-    const httpServer = serve({ fetch: runner.app.fetch, port: 0, hostname: '127.0.0.1' });
-    await new Promise<void>((resolve) => {
-      if (httpServer.listening) resolve();
-      else httpServer.once('listening', () => resolve());
-    });
-    const port = (httpServer.address() as AddressInfo).port;
-    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
-      authProvider: { token: async () => TOKEN },
-    });
-    const client = new Client({ name: 'test-client', version: '1.0.0' });
-    await client.connect(transport, { mode: 'auto' });
-    harness = {
-      client,
-      httpServer,
-      runner,
-      connection,
-      close: async () => {
-        await client.close();
-        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-        runner.shutdown();
-        connection.sqlite.close();
-      },
-    };
+  it('lists the allowed permission modes in the start_session input schema', async () => {
+    const { tools } = await harness.client.listTools();
+    const start = tools.find((tool) => tool.name === 'start_session')!;
+    const permissionMode = (
+      start.inputSchema as { properties: { permissionMode: { enum?: string[]; description?: string } } }
+    ).properties.permissionMode;
+    expect(permissionMode.enum).toEqual(['default', 'plan', 'acceptEdits']);
+    expect(permissionMode.description).toContain('default:');
+    expect(permissionMode.description).toContain('acceptEdits:');
+    expect(permissionMode.description).toContain('plan:');
+    expect(permissionMode.description).not.toContain('bypassPermissions');
+  });
 
-    const refused = await client.callTool({
+  it('promises a notification only when a webhook is configured', async () => {
+    const quiet = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'say hi', project: 'homelab' },
+    });
+    const quietText = (quiet.content as { text: string }[])[0]!.text;
+    expect(quietText).toContain('do not check on it now');
+    expect(quietText).not.toContain("You'll hear");
+
+    await harness.close();
+    await startMcp(defaultScript, { webhookUrl: 'http://127.0.0.1:9/hook' });
+    const { tools } = await harness.client.listTools();
+    expect(tools.find((tool) => tool.name === 'start_session')!.description).toContain('you will hear');
+  });
+
+  it('describes the model as a free string per harness', async () => {
+    const { tools } = await harness.client.listTools();
+    const start = tools.find((tool) => tool.name === 'start_session')!;
+    const model = (start.inputSchema as { properties: { model: { type?: string; description?: string } } })
+      .properties.model;
+    expect(model.type).toBe('string');
+    expect(model.description).toContain('sonnet');
+    expect(model.description).toContain('provider/model');
+  });
+
+  it('refuses bypassPermissions when the deployment has not opted in', async () => {
+    await harness.close();
+    // REST may allow bypass, but MCP only does when it is listed AND opted in.
+    await startMcp(defaultScript, {
+      allowBypassPermissions: true,
+      permissionMode: 'bypassPermissions',
+    });
+
+    const refused = await harness.client.callTool({
       name: 'start_session',
       arguments: { task: 'do everything', project: 'homelab', permissionMode: 'bypassPermissions' },
     });
     expect(refused.isError).toBe(true);
-    expect((refused.content as { text: string }[])[0]!.text).toContain('not allowed over MCP');
+    expect((refused.content as { text: string }[])[0]!.text).toContain('Not allowed over MCP');
+  });
+
+  it('starts a bypassPermissions session over MCP only when opted in', async () => {
+    await harness.close();
+    await startMcp(defaultScript, {
+      allowBypassPermissions: true,
+      permissionMode: 'default',
+      mcpPermissionModes: ['default', 'bypassPermissions'],
+    });
+
+    const started = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'do everything', project: 'homelab', permissionMode: 'bypassPermissions' },
+    });
+    expect(started.isError).toBeFalsy();
+    const session = (started.structuredContent as { session: { options: { permissionMode: string } } })
+      .session;
+    expect(session.options.permissionMode).toBe('bypassPermissions');
+  });
+
+  it('never escalates to bypass when permissionMode is omitted', async () => {
+    await harness.close();
+    await startMcp(defaultScript, {
+      allowBypassPermissions: true,
+      permissionMode: 'bypassPermissions',
+      mcpPermissionModes: ['default', 'bypassPermissions'],
+    });
+
+    const started = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'do something', project: 'homelab' },
+    });
+    expect(started.isError).toBeFalsy();
+    const session = (started.structuredContent as { session: { options: { permissionMode: string } } })
+      .session;
+    expect(session.options.permissionMode).toBe('default');
   });
 
   it('returns readable errors for unknown sessions and projects', async () => {
@@ -258,6 +311,17 @@ describe('MCP endpoint', () => {
     });
     expect(unknownPrompt.isError).toBe(true);
     expect((unknownPrompt.content as { text: string }[])[0]!.text).toContain('No open prompt');
+  });
+
+  it('treats the workspace folder name as the whole workspace', async () => {
+    // The test workspace root is ".../workspace"; a voice caller says "the workspace folder".
+    const started = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'make a new app', project: 'Workspace' },
+    });
+    expect(started.isError).toBeFalsy();
+    const view = (started.structuredContent as { session: { project: string } }).session;
+    expect(view.project).toBe('.');
   });
 
   it('sends a message and stops a session', async () => {
@@ -282,5 +346,32 @@ describe('MCP endpoint', () => {
     expect(['idle', 'stopped']).toContain(
       (stopped.structuredContent as { session: { status: string } }).session.status,
     );
+  });
+
+  it('lists the harnesses and accepts an explicit harness on start_session', async () => {
+    const listed = await harness.client.callTool({ name: 'list_harnesses', arguments: {} });
+    expect(listed.isError).toBeFalsy();
+    expect((listed.content as { text: string }[])[0]!.text).toContain('Claude');
+
+    const started = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'say hi', project: 'homelab', harness: 'claude' },
+    });
+    expect(started.isError).toBeFalsy();
+    expect((started.structuredContent as { session: { harness: string } }).session.harness).toBe('claude');
+  });
+
+  it('refuses a harness that is not enabled', async () => {
+    const refused = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'say hi', project: 'homelab', harness: 'opencode' },
+    });
+    expect(refused.isError).toBe(true);
+  });
+
+  it('never offers a credential management tool', async () => {
+    const { tools } = await harness.client.listTools();
+    const names = tools.map((tool) => tool.name);
+    expect(names.some((name) => /credential|auth|key|provider/i.test(name))).toBe(false);
   });
 });

@@ -1,4 +1,7 @@
 import {
+  type HarnessModel,
+  type HarnessProvider,
+  type HarnessView,
   type Health,
   PERMISSION_MODES,
   type Project,
@@ -8,8 +11,11 @@ import {
 } from '@app/shared';
 import type { Config } from '../env.ts';
 import { notFound } from '../lib/errors.ts';
+import type { OpenCodeBackend } from './harness/opencode/server.ts';
+import type { HarnessRegistry } from './harness/registry.ts';
 import { listProjects, resolveProject } from './projects.ts';
 import type { SessionManager } from './session.ts';
+import type { Store } from './store.ts';
 
 /**
  * The ONE service layer. Hono routes and MCP tools call these functions, so a
@@ -17,7 +23,28 @@ import type { SessionManager } from './session.ts';
  */
 export type Service = ReturnType<typeof createService>;
 
-export function createService({ manager, config }: { manager: SessionManager; config: Config }) {
+/** Claude Code's model aliases; the SDK has no live model list endpoint. */
+const CLAUDE_MODELS: HarnessModel[] = [
+  { id: 'sonnet', name: 'Sonnet' },
+  { id: 'opus', name: 'Opus' },
+  { id: 'haiku', name: 'Haiku' },
+];
+
+const defaultModelKey = (harnessId: string) => `harness:${harnessId}:defaultModel`;
+
+export function createService({
+  manager,
+  config,
+  harnesses,
+  store,
+  opencode,
+}: {
+  manager: SessionManager;
+  config: Config;
+  harnesses: HarnessRegistry;
+  store: Store;
+  opencode?: OpenCodeBackend;
+}) {
   const permissionModes = PERMISSION_MODES.filter(
     (mode) => mode !== 'bypassPermissions' || config.allowBypassPermissions,
   );
@@ -43,6 +70,7 @@ export function createService({ manager, config }: { manager: SessionManager; co
       input: {
         prompt: string;
         project?: string;
+        harness?: string;
         permissionMode?: (typeof PERMISSION_MODES)[number];
         model?: string;
         maxTurns?: number;
@@ -57,12 +85,99 @@ export function createService({ manager, config }: { manager: SessionManager; co
         project: resolved.project,
         cwd: resolved.cwd,
         source: { kind: sourceKind, ...(client ? { client } : {}) },
+        ...(input.harness ? { harness: input.harness } : {}),
         ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
         ...(input.model ? { model: input.model } : {}),
         ...(input.maxTurns ? { maxTurns: input.maxTurns } : {}),
         ...(input.maxBudgetUsd ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
       });
       return session.toView();
+    },
+
+    async harnesses(): Promise<HarnessView[]> {
+      return Promise.all(
+        harnesses.list().map(async (harness) => {
+          const availability = await harness.availability();
+          return {
+            id: harness.id,
+            label: harness.label,
+            available: availability.available,
+            reason: availability.reason,
+            capabilities: {
+              ...harness.capabilities,
+              permissionModes: [...harness.capabilities.permissionModes],
+            },
+            defaultModel: store.getSetting(defaultModelKey(harness.id)) ?? null,
+          };
+        }),
+      );
+    },
+
+    async harnessModels(id: string): Promise<HarnessModel[]> {
+      if (!harnesses.get(id)) throw notFound(`Unknown harness "${id}".`);
+      if (id === 'claude') return CLAUDE_MODELS;
+      if (id === 'opencode' && opencode) {
+        const client = await opencode.ensureClient();
+        const models = await client.listModels();
+        return models.map((model) => ({ id: model.id, name: model.name }));
+      }
+      return [];
+    },
+
+    async harnessProviders(id: string): Promise<HarnessProvider[]> {
+      if (id !== 'opencode' || !opencode) return [];
+      const client = await opencode.ensureClient();
+      const [providers, credentials, models] = await Promise.all([
+        client.listProviders(),
+        client.listCredentials(),
+        client.listModels(),
+      ]);
+      return (
+        providers
+          // Key-based providers only: skip the OpenCode Console (OAuth) provider.
+          .filter((provider) => provider.integrationID && provider.id !== 'opencode')
+          .map((provider) => {
+            const configured = credentials.some(
+              (credential) =>
+                credential.integrationID === provider.integrationID && credential.active !== false,
+            );
+            const providerModels = models
+              .filter((model) => model.providerID === provider.id)
+              .map((model) => ({ id: model.id, name: model.name }));
+            return { id: provider.id, name: provider.name, configured, models: providerModels };
+          })
+          .sort((a, b) => (a.id === 'deepseek' ? -1 : b.id === 'deepseek' ? 1 : a.name.localeCompare(b.name)))
+      );
+    },
+
+    /** Forwards a provider key to OpenCode's own auth store. The runner never keeps, logs or returns it. */
+    async setProviderAuth(id: string, providerId: string, apiKey: string): Promise<void> {
+      const client = await requireOpenCode(id).ensureClient();
+      const provider = (await client.listProviders()).find((entry) => entry.id === providerId);
+      if (!provider?.integrationID) throw notFound(`Unknown provider "${providerId}".`);
+      await client.connectKey(provider.integrationID, apiKey);
+    },
+
+    /** Removes every credential OpenCode holds for a provider. */
+    async removeProviderAuth(id: string, providerId: string): Promise<void> {
+      const client = await requireOpenCode(id).ensureClient();
+      const provider = (await client.listProviders()).find((entry) => entry.id === providerId);
+      if (!provider?.integrationID) throw notFound(`Unknown provider "${providerId}".`);
+      const credentials = await client.listCredentials();
+      for (const credential of credentials) {
+        if (credential.integrationID === provider.integrationID) {
+          await client.deleteCredential(credential.id);
+        }
+      }
+    },
+
+    getDefaultModel(id: string): string | null {
+      return store.getSetting(defaultModelKey(id)) ?? null;
+    },
+
+    setDefaultModel(id: string, model: string): void {
+      if (!harnesses.get(id)) throw notFound(`Unknown harness "${id}".`);
+      store.setSetting(defaultModelKey(id), model);
     },
 
     listSessions(filter: { status?: string; project?: string; limit?: number } = {}): SessionView[] {
@@ -158,6 +273,13 @@ export function createService({ manager, config }: { manager: SessionManager; co
       return { status: session.toView().status, events };
     },
   };
+
+  function requireOpenCode(id: string): OpenCodeBackend {
+    if (id !== 'opencode' || !opencode) {
+      throw notFound('Provider management is only available for the opencode harness.');
+    }
+    return opencode;
+  }
 }
 
 function describeSession(session: SessionView): string {

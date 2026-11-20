@@ -33,7 +33,7 @@ Run everything from the repository root.
 **Before calling a change done:** `npm run typecheck && npm run lint && npm test`
 must pass. Run `npm run test:e2e` when UI or API behaviour changes. After
 Dockerfile changes: build the image and check `claude --version`,
-`gh --version` and `docker ps` inside it as uid 1000.
+`opencode --version`, `gh --version` and `docker ps` inside it as uid 1000.
 
 ## Folder structure
 
@@ -82,6 +82,9 @@ e2e/                      Playwright specs + the fake-Claude production entry
   (the web app uses `fetch`, not `EventSource`).
 - **The service worker never touches `/api` or `/mcp`.** Shell only.
 - **MCP never offers delete or bypass permissions.**
+- **MCP never offers credential management.** No MCP tool reads or writes a
+  provider/API key; keys are set only through the REST API and forwarded
+  straight to the harness's own auth store.
 - **The fake Claude is reachable only from tests and `e2e/server.ts`.** There
   is no environment switch in the production entry.
 

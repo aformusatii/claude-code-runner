@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { DownloadIcon, LogOutIcon, MenuIcon, PlusIcon } from 'lucide-react';
+import { DownloadIcon, LogOutIcon, MenuIcon, PlusIcon, SettingsIcon } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Badge } from '@/components/ui/badge.tsx';
 import { Button } from '@/components/ui/button.tsx';
@@ -97,6 +97,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                     <DownloadIcon /> Install app
                   </Button>
                 ) : null}
+                <Button asChild variant="ghost" className="w-full justify-start">
+                  <Link
+                    to="/settings"
+                    onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}
+                  >
+                    <SettingsIcon /> Settings
+                  </Link>
+                </Button>
                 <Button
                   variant="ghost"
                   className="w-full justify-start"

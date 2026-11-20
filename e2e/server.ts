@@ -3,9 +3,11 @@ import path from 'node:path';
 import { serve } from '@hono/node-server';
 import { openDatabase } from '../apps/api/src/db/client.ts';
 import { runMigrations } from '../apps/api/src/db/migrate.ts';
+import { OpenCodeClient } from '../apps/api/src/engine/harness/opencode/client.ts';
 import { importSessionsJson } from '../apps/api/src/engine/store.ts';
 import { loadConfig, REPO_ROOT } from '../apps/api/src/env.ts';
 import { createRunner } from '../apps/api/src/runtime.ts';
+import { FakeOpenCodeServer } from '../apps/api/test/fake-opencode.ts';
 import { fakeQuery, type TurnScript } from '../apps/api/test/helpers.ts';
 
 /**
@@ -90,19 +92,37 @@ runMigrations(db);
 importSessionsJson(db, config.dataDir);
 
 const fake = fakeQuery(script);
+
+// A fake OpenCode server, reachable only from this e2e entry (like the fake
+// Claude); the production server.ts never constructs one. It answers any
+// prompt with a single successful turn so the harness picker/badge flows run.
+const fakeOpenCode = new FakeOpenCodeServer();
+await fakeOpenCode.listen();
+fakeOpenCode.onPrompt = (sessionID, text) => {
+  fakeOpenCode.emit('session.text.ended', { sessionID, text: `OpenCode done: ${text}` });
+  fakeOpenCode.emit('session.execution.succeeded', { sessionID });
+};
+const opencodeClient = new OpenCodeClient(fakeOpenCode.baseUrl, fakeOpenCode.password);
+
 const runner = createRunner({
   db,
   config,
   queryFn: fake.fn,
+  opencodeBackend: {
+    availability: async () => ({ available: true, reason: null }),
+    ensureClient: async () => opencodeClient,
+    shutdown: () => {},
+  },
   webDistDir: path.join(REPO_ROOT, 'apps/web/dist'),
 });
 
 const server = serve({ fetch: runner.app.fetch, port: PORT, hostname: '127.0.0.1' }, () => {
-  console.log(`e2e server on http://127.0.0.1:${PORT} (fake Claude)`);
+  console.log(`e2e server on http://127.0.0.1:${PORT} (fake Claude + fake OpenCode)`);
 });
 
 const shutdown = () => {
   runner.shutdown();
+  void fakeOpenCode.close();
   server.close(() => {
     sqlite.close();
     process.exit(0);

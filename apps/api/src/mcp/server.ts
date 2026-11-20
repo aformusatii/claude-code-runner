@@ -24,14 +24,70 @@ import { AppError, validationError } from '../lib/errors.ts';
 
 const VERSION = '1.0.0';
 
-const INSTRUCTIONS = [
-  'claude-code-runner starts Claude Code sessions in project folders on a private host.',
-  'Every tool returns at once with a handle: sessions look like s_abc12345 and prompts like p_abc12345.',
-  'Pass those handles back to later tools. You will be told when Claude finishes or asks something.',
-  'Do not delete sessions: deletion is only available in the web app and REST API.',
-].join(' ');
+/**
+ * What the caller should expect after starting or messaging a session. Only a
+ * configured webhook tells anyone that the agent finished or asked something;
+ * without one, promising "you will hear" made a voice model poll get_session
+ * in the same turn until it produced garbage (2026-11-20).
+ */
+function followUp(config: Config): { notified: boolean; after: string } {
+  return config.webhookUrl
+    ? { notified: true, after: "You'll hear when the agent finishes or asks something." }
+    : {
+        notified: false,
+        after:
+          'It works for minutes and nobody is notified when it ends: do not check on it now and do not promise to report back. Tell the user they can ask for its status later; then call get_session with this id.',
+      };
+}
+
+function instructions(config: Config): string {
+  return [
+    'claude-code-runner starts agent sessions (Claude Code or OpenCode) in project folders on a private host.',
+    'Every tool returns at once with a handle: sessions look like s_abc12345 and prompts like p_abc12345.',
+    'Pass those handles back to later tools.',
+    followUp(config).notified
+      ? 'You will be told when the agent finishes or asks something.'
+      : 'Nobody is notified when a session ends or asks something: do not poll right after starting one; check with get_session when the user asks.',
+    'Do not delete sessions: deletion is only available in the web app and REST API.',
+  ].join(' ');
+}
 
 type ToolOutput = { text: string; structured: Record<string, unknown> };
+
+/** Short, accurate copy for each mode, so the model sees what it is choosing. */
+const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
+  default: 'The agent asks the user before edits and commands (questions come back by voice).',
+  acceptEdits: 'File edits are auto-approved, commands still ask.',
+  plan: 'Read-only planning, changes nothing.',
+  auto: 'The agent uses its judgement about when to ask.',
+  dontAsk:
+    'Never asks, but DENIES every tool that is not pre-approved, so it effectively cannot change anything. Not for building things.',
+  bypassPermissions:
+    'Runs every tool without asking and without questions. Use only when the user explicitly says not to ask / to give full permissions / to just do it.',
+};
+
+/** One readable sentence listing the modes this deployment allows over MCP. */
+function describePermissionModes(allowed: readonly PermissionMode[]): string {
+  const modes = allowed.map((mode) => `${mode}: ${MODE_DESCRIPTIONS[mode]}`).join(' ');
+  return `Which permission mode to run in. Omitted never escalates. ${modes}`;
+}
+
+/**
+ * The mode used when `start_session` omits `permissionMode`. It must never
+ * escalate: prefer PERMISSION_MODE only when it is a non-bypass mode the MCP
+ * list allows, then `default` when listed, then the first listed non-bypass
+ * mode. Bypass is chosen only when it is the sole listed mode.
+ */
+function fallbackPermissionMode(
+  permissionMode: PermissionMode,
+  allowed: readonly PermissionMode[],
+): PermissionMode {
+  if (permissionMode !== 'bypassPermissions' && allowed.includes(permissionMode)) {
+    return permissionMode;
+  }
+  if (allowed.includes('default')) return 'default';
+  return allowed.find((mode) => mode !== 'bypassPermissions') ?? 'bypassPermissions';
+}
 
 /**
  * The stateless handler serves each request with a fresh server instance, so
@@ -88,15 +144,35 @@ async function readClientName(request: Request): Promise<{ name?: string }> {
 export function buildServer(service: Service, config: Config) {
   const server = new McpServer(
     { name: 'claude-code-runner', version: VERSION },
-    { instructions: INSTRUCTIONS },
+    { instructions: instructions(config) },
   );
+
+  const allowed = config.mcpPermissionModes;
+  // A strict enum so the model sees exactly which modes it may choose, with a
+  // readable error for an unknown string from an older client. When no mode is
+  // allowed the schema stays a plain string and the handler rejects everything.
+  const permissionModeSchema =
+    allowed.length > 0
+      ? z
+          .enum(allowed as [PermissionMode, ...PermissionMode[]], {
+            error: `Not allowed over MCP. Use one of: ${allowed.join(', ')}.`,
+          })
+          .describe(describePermissionModes(allowed))
+          .optional()
+      : z.string().optional();
+
+  const enabled = config.enabledHarnesses;
+  const harnessSchema = z
+    .enum(enabled as [string, ...string[]], { error: `Use one of: ${enabled.join(', ')}.` })
+    .describe(`Which harness runs the session. Omit to use the default (${config.defaultHarness}).`)
+    .optional();
 
   server.registerTool(
     'list_projects',
     {
       title: 'List projects',
       description:
-        'List the folders Claude can work in. Use the name as the project on start_session. Filter with query.',
+        'List the folders the agent can work in. Use the name as the project on start_session. Filter with query.',
       inputSchema: listProjectsInputSchema,
       outputSchema: z.object({
         projects: z.array(z.object({ name: z.string(), path: z.string(), git: z.boolean() })),
@@ -116,41 +192,89 @@ export function buildServer(service: Service, config: Config) {
   );
 
   server.registerTool(
+    'list_harnesses',
+    {
+      title: 'List agent harnesses',
+      description:
+        'List the agent harnesses a session can run on, whether each is available, and the permission modes each supports.',
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        harnesses: z.array(
+          z.object({
+            id: z.string(),
+            label: z.string(),
+            available: z.boolean(),
+            reason: z.string().nullable(),
+            permissionModes: z.array(z.string()),
+          }),
+        ),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () =>
+      runTool(async () => {
+        const harnesses = await service.harnesses();
+        const data = harnesses.map((harness) => ({
+          id: harness.id,
+          label: harness.label,
+          available: harness.available,
+          reason: harness.reason,
+          permissionModes: harness.capabilities.permissionModes,
+        }));
+        const shown = data
+          .map(
+            (harness) =>
+              `${harness.label} (${harness.id}): ${harness.available ? 'available' : `unavailable: ${harness.reason ?? 'not set up'}`}; modes ${harness.permissionModes.join(', ')}.`,
+          )
+          .join(' ');
+        return { text: shown || 'No harnesses.', structured: { harnesses: data } };
+      }),
+  );
+
+  server.registerTool(
     'start_session',
     {
-      title: 'Start a Claude Code session',
-      description:
-        'Start a Claude Code session with a task in a folder. Returns at once with a session handle; you will hear when Claude finishes or asks something. Destructive: Claude can change files and run commands (it still asks for permission unless the mode says otherwise).',
+      title: 'Start a session',
+      description: `Start a session with a task in a folder. Returns at once with a session handle; ${followUp(config).notified ? 'you will hear when the agent finishes or asks something.' : 'nobody is notified when it ends, so do not check on it in the same turn.'} Destructive: the agent can change files and run commands (it still asks for permission unless the mode says otherwise).`,
       inputSchema: z.object({
-        task: z.string().trim().min(1, 'Say what Claude should do.'),
-        project: z.string().trim().optional(),
-        permissionMode: z.string().optional(),
-        model: z.string().trim().optional(),
+        task: z.string().trim().min(1, 'Say what the agent should do.'),
+        project: z
+          .string()
+          .trim()
+          .describe(
+            'A folder name from list_projects. Leave it out to work in the whole workspace, for example to create a new project folder.',
+          )
+          .optional(),
+        harness: harnessSchema,
+        permissionMode: permissionModeSchema,
+        // A free string described per harness, so a caller can name a model for
+        // either harness: claude takes sonnet/opus/haiku, opencode provider/model.
+        model: z
+          .string()
+          .trim()
+          .describe(
+            'The model id. claude: sonnet, opus or haiku. opencode: provider/model (e.g. deepseek/deepseek-chat). Omit to use the harness default.',
+          )
+          .optional(),
       }),
       outputSchema: z.object({ session: sessionViewSchema }),
       annotations: { destructiveHint: true, openWorldHint: true },
     },
-    async ({ task, project, permissionMode, model }, ctx) =>
+    async ({ task, project, harness, permissionMode, model }, ctx) =>
       runTool(async () => {
-        const allowed = config.mcpPermissionModes;
         if (allowed.length === 0) {
           throw validationError({ permissionMode: 'MCP permission modes are empty.' });
         }
-        if (permissionMode && !allowed.includes(permissionMode as PermissionMode)) {
-          throw validationError(
-            { permissionMode: `Not allowed over MCP. Use one of: ${allowed.join(', ')}.` },
-            `Permission mode "${permissionMode}" is not allowed over MCP. Use one of: ${allowed.join(', ')}.`,
-          );
-        }
-        const fallback = config.permissionMode === 'bypassPermissions' ? allowed[0]! : config.permissionMode;
-        const mode = (permissionMode as PermissionMode | undefined) ?? fallback;
+        const mode =
+          (permissionMode as PermissionMode | undefined) ??
+          fallbackPermissionMode(config.permissionMode, allowed);
         const session = await service.createSession(
-          { prompt: task, project, permissionMode: mode, model },
+          { prompt: task, project, harness, permissionMode: mode, model },
           'mcp',
           clientName(ctx),
         );
         return {
-          text: `Started session ${session.id} in ${session.project === '.' ? 'the whole workspace' : session.project}. You'll hear when Claude finishes or asks something.`,
+          text: `Started session ${session.id} in ${session.project === '.' ? 'the whole workspace' : session.project}. ${followUp(config).after}`,
           structured: { session },
         };
       }),
@@ -243,8 +367,8 @@ export function buildServer(service: Service, config: Config) {
         return {
           text:
             allow === false
-              ? `Declined. Claude will not do that.`
-              : `Answered. ${session.status === 'waiting' ? 'Claude is waiting for another answer.' : 'Claude is continuing.'}`,
+              ? `Declined. The agent will not do that.`
+              : `Answered. ${session.status === 'waiting' ? 'The agent is waiting for another answer.' : 'The agent is continuing.'}`,
           structured: { session },
         };
       }),
@@ -255,7 +379,7 @@ export function buildServer(service: Service, config: Config) {
     {
       title: 'Send a message',
       description:
-        'Continue a session with a follow-up. If Claude is working the message is queued; interrupt true stops the current turn first.',
+        'Continue a session with a follow-up. If the agent is working the message is queued; interrupt true stops the current turn first.',
       inputSchema: z.object({
         session: z.string().trim().min(1, 'Name a session by id or project.'),
         text: z.string().trim().min(1, 'Say what to send.'),
@@ -270,8 +394,8 @@ export function buildServer(service: Service, config: Config) {
         const result = await service.sendMessage(session.id, text, interrupt === true);
         return {
           text: result.queued
-            ? `Queued for ${session.id}. Claude is working and will get it when the turn finishes.`
-            : `Sent to ${session.id}. You'll hear when Claude finishes.`,
+            ? `Queued for ${session.id}. The agent is working and will get it when the turn finishes.`
+            : `Sent to ${session.id}. ${followUp(config).after}`,
           structured: { queued: result.queued, session: result.session },
         };
       }),

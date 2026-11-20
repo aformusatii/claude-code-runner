@@ -16,6 +16,8 @@ function session(id: string, overrides: Partial<SessionView> = {}): SessionView 
     updatedAt: '2026-01-01T00:00:00.000Z',
     options: { permissionMode: 'default' },
     source: { kind: 'web' },
+    harness: 'claude',
+    harnessSessionId: null,
     claudeSessionId: null,
     prompts: [],
     queuedMessages: 0,

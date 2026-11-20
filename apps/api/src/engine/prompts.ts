@@ -1,5 +1,5 @@
-import type { PermissionMode, PermissionResult } from '@anthropic-ai/claude-agent-sdk';
-import type { Prompt, PromptAnswer, PromptOutcome, Question } from '@app/shared';
+import type { Prompt, PromptAnswer, PromptOutcome } from '@app/shared';
+import type { HarnessPromptAnswer, HarnessPromptRequest } from './harness/types.ts';
 
 export class AnswerError extends Error {}
 
@@ -11,21 +11,25 @@ export function clipOneLine(text: string, max = MAX_PROMPT_TEXT): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-/** Keeps line breaks, for Claude's Markdown and turn results. */
+/** Keeps line breaks, for Markdown and turn results. */
 export function clipText(text: string, max = 20_000): string {
   const trimmed = text.trim();
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
+/**
+ * Builds a neutral prompt from a harness request. The harness label stands in
+ * for the agent, so a permission reads "<label> wants to run: …" whatever the
+ * harness behind it is.
+ */
 export function buildPrompt(
   base: Pick<Prompt, 'id' | 'sessionId' | 'project'>,
-  toolName: string,
-  input: Record<string, unknown>,
-  reason: string | undefined,
+  request: HarnessPromptRequest,
+  label: string,
 ): Prompt {
   const createdAt = new Date().toISOString();
-  if (toolName === 'AskUserQuestion') {
-    const questions = parseQuestions(input);
+  if (request.kind === 'question') {
+    const questions = request.questions;
     const text = questions
       .map(
         (question) =>
@@ -46,25 +50,25 @@ export function buildPrompt(
     ...base,
     kind: 'permission',
     createdAt,
-    text: clipOneLine(`Claude wants to ${describeTool(toolName, input)}`),
-    tool: toolName,
-    input,
-    ...(reason ? { reason: clipOneLine(reason, 1000) } : {}),
+    text: clipOneLine(`${label} wants to ${describeTool(request.tool, request.input)}`),
+    tool: request.tool,
+    input: request.input,
+    ...(request.reason ? { reason: clipOneLine(request.reason, 1000) } : {}),
     answerWith: '{"allow": true} or {"allow": false, "message": "<why, or what to do instead>"}',
   };
 }
 
-/** Turns an answer into what canUseTool returns. Throws AnswerError on a bad body. */
-export function toPermissionResult(
-  prompt: Prompt,
-  input: Record<string, unknown>,
-  answer: PromptAnswer,
-): PermissionResult {
+/**
+ * Validates an answer and turns it into the neutral answer a harness translates
+ * into its own reply. Throws AnswerError on a bad body (the service maps it to a
+ * 400 validation error).
+ */
+export function answerToPrompt(prompt: Prompt, answer: PromptAnswer): HarnessPromptAnswer {
   if (answer.message !== undefined && typeof answer.message !== 'string') {
     throw new AnswerError('"message" must be a string.');
   }
   if (answer.allow === false) {
-    return { behavior: 'deny', message: answer.message?.trim() || 'The user declined.' };
+    return { kind: 'deny', message: answer.message?.trim() || 'The user declined.' };
   }
 
   if (prompt.kind === 'permission') {
@@ -73,21 +77,20 @@ export function toPermissionResult(
         'Send {"allow": true} or {"allow": false, "message": "..."} for a permission prompt.',
       );
     }
-    return { behavior: 'allow', updatedInput: input };
+    return { kind: 'allow' };
   }
 
   const questions = prompt.questions ?? [];
   if (typeof answer.text === 'string' && answer.text.trim()) {
-    // A free reply instead of picking options; Claude reads it as the answer.
-    return { behavior: 'allow', updatedInput: { ...input, response: answer.text.trim() } };
+    return { kind: 'text', text: answer.text.trim() };
   }
   if (!Array.isArray(answer.answers) || answer.answers.length !== questions.length) {
     throw new AnswerError(
       `Send "answers" with exactly ${questions.length} item(s), one per question, or "text" for a free reply.`,
     );
   }
-  const answers: Record<string, string> = {};
-  questions.forEach((question, index) => {
+  const answers: (string | string[])[] = [];
+  questions.forEach((_question, index) => {
     const value = answer.answers?.[index];
     const parts = Array.isArray(value) ? value : [value];
     if (parts.length === 0 || parts.some((part) => typeof part !== 'string' || !part.trim())) {
@@ -95,9 +98,11 @@ export function toPermissionResult(
         `answers[${index}] must be a non-empty string (or strings for a multi-select question).`,
       );
     }
-    answers[question.question] = (parts as string[]).map((part) => part.trim()).join(', ');
+    const trimmed = (parts as string[]).map((part) => part.trim());
+    // Single-select keeps a string; multi-select keeps the list. The harness joins.
+    answers.push(Array.isArray(value) ? trimmed : (trimmed[0] as string));
   });
-  return { behavior: 'allow', updatedInput: { ...input, answers } };
+  return { kind: 'answers', answers };
 }
 
 /** One readable line for the event log and the webhook. */
@@ -143,21 +148,6 @@ export function describeTool(toolName: string, input: Record<string, unknown>): 
   }
 }
 
-function parseQuestions(input: Record<string, unknown>): Question[] {
-  const raw = Array.isArray(input.questions) ? input.questions : [];
-  return raw.map((question: Record<string, unknown>) => ({
-    question: String(question?.question ?? ''),
-    header: String(question?.header ?? ''),
-    multiSelect: question?.multiSelect === true,
-    options: (Array.isArray(question?.options) ? question.options : []).map(
-      (option: Record<string, unknown>) => ({
-        label: String(option?.label ?? ''),
-        description: String(option?.description ?? ''),
-      }),
-    ),
-  }));
-}
-
 /** What an answer means for the bus and webhook. */
 export function answerOutcome(prompt: Prompt, answer: PromptAnswer): PromptOutcome {
   if (answer.allow === false) return 'declined';
@@ -165,5 +155,3 @@ export function answerOutcome(prompt: Prompt, answer: PromptAnswer): PromptOutco
   if (typeof answer.text === 'string' && answer.text.trim()) return 'answered';
   return Array.isArray(answer.answers) ? 'answered' : 'declined';
 }
-
-export type { PermissionMode };

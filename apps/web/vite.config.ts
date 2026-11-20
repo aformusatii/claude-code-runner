@@ -71,7 +71,7 @@ export default defineConfig(({ command, isPreview }) => {
           name: 'Claude Code Runner',
           short_name: 'Runner',
           description:
-            'Run Claude Code sessions in your project folders, from a voice assistant, an MCP client or the browser.',
+            'Run coding agent sessions in your project folders, from a voice assistant, an MCP client or the browser.',
           display: 'standalone',
           start_url: '/',
           scope: '/',

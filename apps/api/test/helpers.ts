@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { Options, PermissionResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { type DatabaseConnection, openDatabase } from '../src/db/client.ts';
 import { runMigrations } from '../src/db/migrate.ts';
-import type { QueryFn } from '../src/engine/session.ts';
+import type { QueryFn } from '../src/engine/harness/claude.ts';
 import type { Config } from '../src/env.ts';
 import { createRunner, type Runner } from '../src/runtime.ts';
 
@@ -119,6 +119,9 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     webhookUrl: undefined,
     webhookToken: undefined,
     claudePath: undefined,
+    opencodePath: undefined,
+    defaultHarness: 'claude',
+    enabledHarnesses: ['claude'],
     mcpPermissionModes: ['default', 'plan', 'acceptEdits'],
     mcpAllowedOrigins: [],
     ...overrides,

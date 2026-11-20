@@ -1,4 +1,5 @@
 export * from './error.schema.ts';
+export * from './harness.schema.ts';
 export * from './health.schema.ts';
 export * from './project.schema.ts';
 export * from './prompt.schema.ts';

@@ -16,7 +16,7 @@ export async function connect(page: Page) {
 /** Starts a session from /new and waits for its chat. */
 export async function startSession(page: Page, prompt: string, project?: string) {
   await page.goto('/new');
-  await page.getByLabel('What should Claude do?').fill(prompt);
+  await page.getByLabel('What should the agent do?').fill(prompt);
   if (project) await page.getByLabel('Folder').fill(project);
   await page.getByRole('button', { name: 'Start' }).click();
   await expect(page).toHaveURL(/\/s\/s_/);

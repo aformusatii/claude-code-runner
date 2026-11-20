@@ -4,6 +4,8 @@ import { ArrowRightIcon, FolderIcon } from 'lucide-react';
 import { RelativeTime } from '@/components/RelativeTime.tsx';
 import { SourceMark } from '@/components/SourceMark.tsx';
 import { StatusPill } from '@/components/StatusPill.tsx';
+import { HarnessBadge } from '@/features/harnesses/components/HarnessBadge.tsx';
+import { harnessLabel } from '@/features/harnesses/options.ts';
 import { isUnread, markSeen } from '@/lib/unread.ts';
 
 export function SessionRow({ session }: { session: SessionView }) {
@@ -24,6 +26,7 @@ export function SessionRow({ session }: { session: SessionView }) {
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="truncate">{session.project === '.' ? 'Whole workspace' : session.project}</span>
+        <HarnessBadge label={harnessLabel(session.harness)} />
         <SourceMark source={session.source} />
         <span className="ml-auto flex items-center gap-2">
           {unread ? (

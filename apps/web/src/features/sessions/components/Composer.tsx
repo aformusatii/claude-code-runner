@@ -49,7 +49,7 @@ export function Composer({ session }: { session: SessionView }) {
   };
 
   const hint = working
-    ? 'Claude is working. Your message will be sent when it finishes.'
+    ? 'The agent is working. Your message will be sent when it finishes.'
     : waiting
       ? 'Answer the question above first. You can still send a message; it will be queued.'
       : failed
@@ -83,7 +83,7 @@ export function Composer({ session }: { session: SessionView }) {
               submit(false);
             }
           }}
-          placeholder={waiting ? 'Answer above first, or type a follow-up…' : 'Message Claude…'}
+          placeholder={waiting ? 'Answer above first, or type a follow-up…' : 'Message the agent…'}
           className="max-h-40 min-h-11 resize-none py-2.5"
           rows={1}
           aria-describedby="composer-hint"
@@ -114,7 +114,7 @@ export function Composer({ session }: { session: SessionView }) {
       <AlertDialog open={confirmInterrupt} onOpenChange={setConfirmInterrupt}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Interrupt Claude?</AlertDialogTitle>
+            <AlertDialogTitle>Interrupt the agent?</AlertDialogTitle>
             <AlertDialogDescription>
               The current turn stops and its open questions are declined. Your new message runs next.
             </AlertDialogDescription>

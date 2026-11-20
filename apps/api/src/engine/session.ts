@@ -1,13 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import type {
-  CanUseTool,
-  PermissionMode,
-  PermissionResult,
-  query,
-  SDKMessage,
-  SDKUserMessage,
-} from '@anthropic-ai/claude-agent-sdk';
-import type {
   Prompt,
   PromptAnswer,
   PromptOutcome,
@@ -21,56 +13,61 @@ import type {
 import type { Config } from '../env.ts';
 import { promptNotFound, sessionNotFound, tooManyActive, validationError } from '../lib/errors.ts';
 import type { Bus } from './bus.ts';
-import { childEnv } from './child-env.ts';
+import type { HarnessRegistry } from './harness/registry.ts';
+import type {
+  Harness,
+  HarnessEvent,
+  HarnessPromptAnswer,
+  HarnessPromptRequest,
+  HarnessRun,
+} from './harness/types.ts';
 import {
   AnswerError,
   answerOutcome,
+  answerToPrompt,
   buildPrompt,
   clipOneLine,
   clipText,
   describeAnswer,
-  describeTool,
-  toPermissionResult,
 } from './prompts.ts';
 import type { Store } from './store.ts';
 
-export type QueryFn = typeof query;
-
-type SessionRecord = Omit<SessionView, 'prompts' | 'queuedMessages'>;
+/** The persisted+computed half of a SessionView; `claudeSessionId` is derived, not stored here. */
+type SessionRecord = Omit<SessionView, 'prompts' | 'queuedMessages' | 'claudeSessionId'>;
 
 type PendingPrompt = {
   view: Prompt;
-  input: Record<string, unknown>;
-  finish: (result: PermissionResult, outcome: PromptOutcome, text?: string) => void;
+  finish: (answer: HarnessPromptAnswer, outcome: PromptOutcome, text?: string) => void;
 };
 
 export type SessionDeps = {
   config: Config;
-  query: QueryFn;
+  harnesses: HarnessRegistry;
   store: Store;
   bus: Bus;
 };
 
 /**
- * One Claude Code conversation in one folder.
+ * One agent conversation in one folder, driven by a pluggable harness.
  *
- * While a turn runs, a Claude Code process reads user messages from an async
- * generator (streaming input). The generator hands over ONE message, waits
- * for that turn's result, then hands over whatever was queued meanwhile, so
- * every message gets exactly one result. When nothing is queued it ends, the
- * process exits, and the next message starts a new process that resumes the
- * conversation by its Claude session id. Idle sessions cost nothing.
+ * While a turn runs, the harness reads user messages from an async generator
+ * (streaming input). The generator hands over ONE message, waits for that
+ * turn's result, then hands over whatever was queued meanwhile, so every
+ * message gets exactly one result. When nothing is queued it ends; a harness
+ * that keeps one long-lived process (opencode) or that exits and resumes
+ * (claude) is an implementation detail of the harness, not the runner.
  */
 export class Session {
   private readonly deps: SessionDeps;
+  private readonly harness: Harness;
   private view: SessionRecord;
   private readonly queue: string[] = [];
   private readonly pending = new Map<string, PendingPrompt>();
   private seq: number;
   private abort: AbortController | null = null;
-  private live: ReturnType<QueryFn> | null = null;
+  private live: HarnessRun | null = null;
   private turnDone: (() => void) | null = null;
-  /** A message was handed to Claude and its result has not arrived yet. */
+  /** A message was handed to the agent and its result has not arrived yet. */
   private awaitingResult = false;
   /** Shutdown marks sessions idle instead of stopped, so a restart is resumable. */
   private stoppingForRestart = false;
@@ -78,9 +75,10 @@ export class Session {
   private deleted = false;
   private lastTextTimer: NodeJS.Timeout | null = null;
 
-  constructor(deps: SessionDeps, record: SessionRecord) {
+  constructor(deps: SessionDeps, record: SessionRecord, harness: Harness) {
     this.deps = deps;
     this.view = record;
+    this.harness = harness;
     this.seq = deps.store.maxSeq(record.id);
   }
 
@@ -88,20 +86,20 @@ export class Session {
     return this.view.id;
   }
 
-  /** A Claude Code process is alive (running or waiting). */
+  /** An agent process is alive (running or waiting). */
   get active(): boolean {
     return this.abort !== null;
   }
 
   toView(): SessionView {
-    return {
-      ...this.view,
-      prompts: [...this.pending.values()].map((pending) => pending.view),
-      queuedMessages: this.queue.length,
-    };
+    return recordToView(
+      this.view,
+      [...this.pending.values()].map((pending) => pending.view),
+      this.queue.length,
+    );
   }
 
-  /** Queues a message and starts Claude if it is not running. Returns true when it had to wait. */
+  /** Queues a message and starts the agent if it is not running. Returns true when it had to wait. */
   async send(text: string, interrupt = false): Promise<boolean> {
     this.queue.push(text);
     this.log('message', text);
@@ -149,9 +147,9 @@ export class Session {
   answer(promptId: string, answer: PromptAnswer): void {
     const pending = this.pending.get(promptId);
     if (!pending) throw promptNotFound(promptId);
-    let result: PermissionResult;
+    let result: HarnessPromptAnswer;
     try {
-      result = toPermissionResult(pending.view, pending.input, answer);
+      result = answerToPrompt(pending.view, answer);
     } catch (error) {
       if (error instanceof AnswerError) throw validationError({ answer: error.message }, error.message);
       throw error;
@@ -185,7 +183,7 @@ export class Session {
     return newer();
   }
 
-  // --- running Claude Code ---------------------------------------------------------
+  // --- running the harness -----------------------------------------------------------
 
   private start(): void {
     const abort = new AbortController();
@@ -197,32 +195,23 @@ export class Session {
   }
 
   private async run(abort: AbortController): Promise<void> {
-    const { config } = this.deps;
     let failure: string | null = null;
     try {
-      const live = this.deps.query({
-        prompt: this.input(abort.signal),
-        options: {
-          cwd: this.view.cwd,
-          abortController: abort,
-          ...(this.view.claudeSessionId ? { resume: this.view.claudeSessionId } : {}),
-          canUseTool: this.canUseTool,
-          permissionMode: this.view.options.permissionMode as PermissionMode,
-          allowDangerouslySkipPermissions: this.view.options.permissionMode === 'bypassPermissions',
-          ...(this.view.options.model ? { model: this.view.options.model } : {}),
-          ...(this.view.options.maxTurns ? { maxTurns: this.view.options.maxTurns } : {}),
-          ...(this.view.options.maxBudgetUsd ? { maxBudgetUsd: this.view.options.maxBudgetUsd } : {}),
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPromptAppend },
-          settingSources: ['user', 'project', 'local'],
-          env: childEnv(),
-          ...(config.claudePath ? { pathToClaudeCodeExecutable: config.claudePath } : {}),
-        },
+      const run = this.harness.query({
+        cwd: this.view.cwd,
+        resumeId: this.view.harnessSessionId,
+        options: this.view.options,
+        abort,
+        ask: this.ask,
+        denyPrompts: (message) => this.denyAll(message, 'declined'),
+        input: this.input(abort.signal),
       });
-      this.live = live;
-      for await (const message of live) this.handle(message);
+      this.live = run;
+      for await (const event of run) this.handle(event);
     } catch (error) {
-      // The SDK also throws right after an error result (not logged in, max turns, budget).
-      // That turn already ended with lastResult.ok=false; only a crash without a result is a failure.
+      // A harness also throws right after an error result (not logged in, max turns,
+      // budget). That turn already ended with lastResult.ok=false; only a crash
+      // without a result is a failure.
       if (!abort.signal.aborted && this.awaitingResult) {
         failure = error instanceof Error ? error.message : String(error);
       }
@@ -251,44 +240,39 @@ export class Session {
   }
 
   /** Streaming input: one message per turn, see the class comment. */
-  private async *input(signal: AbortSignal): AsyncGenerator<SDKUserMessage> {
+  private async *input(signal: AbortSignal): AsyncGenerator<string> {
     while (!signal.aborted && this.queue.length > 0) {
       const text = this.queue.splice(0).join('\n\n');
       const turn = new Promise<void>((resolve) => {
         this.turnDone = resolve;
       });
       this.awaitingResult = true;
-      yield { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null };
+      yield text;
       await turn;
     }
   }
 
-  private handle(message: SDKMessage): void {
-    if (message.type === 'system' && message.subtype === 'init') {
-      this.view.claudeSessionId = message.session_id;
+  private handle(event: HarnessEvent): void {
+    if (event.type === 'init') {
+      this.view.harnessSessionId = event.sessionId;
       this.touch();
-    } else if (message.type === 'assistant' && message.parent_tool_use_id === null) {
-      for (const block of message.message.content) {
-        if (block.type === 'text' && block.text.trim()) {
-          this.view.lastText = clipOneLine(block.text, 2000);
-          this.log('assistant', block.text);
-        } else if (block.type === 'tool_use') {
-          this.log('tool', describeTool(block.name, (block.input ?? {}) as Record<string, unknown>), {
-            tool: block.name,
-          });
-        }
-      }
+    } else if (event.type === 'text') {
+      this.view.lastText = clipOneLine(event.text, 2000);
+      this.log('assistant', event.text);
       this.touch({ lastTextOnly: true });
-    } else if (message.type === 'result') {
-      const ok = message.subtype === 'success' && !message.is_error;
-      const text =
-        message.subtype === 'success'
-          ? message.result
-          : message.errors?.join('; ') || message.subtype.replaceAll('_', ' ');
-      this.view.lastResult = { ok, text: clipText(text), at: new Date().toISOString() };
-      // Cumulative for the call, and includes earlier spend when the call resumed a session.
-      if (message.total_cost_usd > this.view.costUsd) this.view.costUsd = message.total_cost_usd;
-      this.log('result', text, { ok });
+    } else if (event.type === 'tool') {
+      this.log('tool', event.summary, { tool: event.name });
+    } else if (event.type === 'usage') {
+      // A cost tick; never ends the turn. The result event also carries cost.
+      if (event.costUsd > this.view.costUsd) this.view.costUsd = event.costUsd;
+      this.touch({ lastTextOnly: true });
+    } else if (event.type === 'result') {
+      const ok = event.ok;
+      this.view.lastResult = { ok, text: clipText(event.text), at: new Date().toISOString() };
+      if (event.costUsd !== undefined && event.costUsd > this.view.costUsd) {
+        this.view.costUsd = event.costUsd;
+      }
+      this.log('result', event.text, { ok });
       const done = this.turnDone;
       this.turnDone = null;
       this.awaitingResult = false;
@@ -298,38 +282,34 @@ export class Session {
     }
   }
 
-  /** Every permission prompt and AskUserQuestion lands here and waits for POST /api/prompts/:id. */
-  private readonly canUseTool: CanUseTool = (toolName, input, { signal, decisionReason }) =>
-    new Promise<PermissionResult>((resolve) => {
+  /** Every permission prompt and question lands here and waits for POST /api/prompts/:id. */
+  private readonly ask = (request: HarnessPromptRequest): Promise<HarnessPromptAnswer> =>
+    new Promise((resolve) => {
       const view = buildPrompt(
         { id: newId('p'), sessionId: this.view.id, project: this.view.project },
-        toolName,
-        input,
-        decisionReason,
+        request,
+        this.harness.label,
       );
       const minutes = Math.round(this.deps.config.promptTimeoutMs / 60_000);
+      const finish = (answer: HarnessPromptAnswer, outcome: PromptOutcome, text?: string) => {
+        if (!this.pending.delete(view.id)) return;
+        clearTimeout(timer);
+        resolve(answer);
+        this.log('answer', text ?? outcomeText(outcome));
+        this.deps.bus.emit('prompt_closed', { sessionId: this.view.id, promptId: view.id, outcome });
+        if (this.active && this.pending.size === 0) this.setStatus('running');
+      };
       const timer = setTimeout(() => {
         finish(
           {
-            behavior: 'deny',
+            kind: 'deny',
             message: `No answer from the user within ${minutes} minutes. Do not do this; finish the turn and say what you need.`,
           },
           'timeout',
           'No answer in time, declined',
         );
       }, this.deps.config.promptTimeoutMs);
-      const onAbort = () => finish({ behavior: 'deny', message: 'Cancelled.' }, 'interrupted', 'Interrupted');
-      const finish = (result: PermissionResult, outcome: PromptOutcome, text?: string) => {
-        if (!this.pending.delete(view.id)) return;
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        resolve(result);
-        this.log('answer', text ?? outcomeText(outcome));
-        this.deps.bus.emit('prompt_closed', { sessionId: this.view.id, promptId: view.id, outcome });
-        if (this.active && this.pending.size === 0) this.setStatus('running');
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      this.pending.set(view.id, { view, input, finish });
+      this.pending.set(view.id, { view, finish });
       this.log('prompt', view.text);
       this.setStatus('waiting');
       this.deps.bus.emit('prompt', { session: this.toView(), prompt: view });
@@ -337,7 +317,7 @@ export class Session {
 
   private denyAll(message: string, outcome: PromptOutcome): void {
     for (const pending of [...this.pending.values()]) {
-      pending.finish({ behavior: 'deny', message }, outcome, outcomeText(outcome));
+      pending.finish({ kind: 'deny', message }, outcome, outcomeText(outcome));
     }
   }
 
@@ -353,7 +333,7 @@ export class Session {
     this.view.updatedAt = new Date().toISOString();
     this.deps.store.saveSession(this.toView());
     if (options.lastTextOnly) {
-      // Claude can emit text in bursts. Persist every change, but publish at
+      // The agent can emit text in bursts. Persist every change, but publish at
       // most one session update per 500 ms; the trailing timer keeps the last.
       if (this.lastTextTimer) return;
       this.lastTextTimer = setTimeout(() => {
@@ -388,6 +368,7 @@ export type CreateSession = {
   project: string;
   cwd: string;
   source: SessionSource;
+  harness?: string;
 } & Partial<SessionOptions>;
 
 /** All sessions, the active-session limit, prompt lookup and persistence. */
@@ -396,9 +377,9 @@ export class SessionManager {
   private readonly config: Config;
   private readonly deps: SessionDeps;
 
-  constructor(config: Config, queryFn: QueryFn, store: Store, bus: Bus) {
+  constructor(config: Config, harnesses: HarnessRegistry, store: Store, bus: Bus) {
     this.config = config;
-    this.deps = { config, query: queryFn, store, bus };
+    this.deps = { config, harnesses, store, bus };
     this.load(store, bus);
   }
 
@@ -411,6 +392,11 @@ export class SessionManager {
         'bypassPermissions is disabled (ALLOW_BYPASS_PERMISSIONS)',
       );
     }
+    const harness = this.resolveHarness(input.harness);
+    if (!harness.capabilities.permissionModes.includes(permissionMode)) {
+      const detail = `The "${harness.id}" harness does not support permissionMode "${permissionMode}". It supports: ${harness.capabilities.permissionModes.join(', ')}.`;
+      throw validationError({ permissionMode: detail }, detail);
+    }
     const now = new Date().toISOString();
     const options: SessionOptions = {
       permissionMode,
@@ -418,22 +404,27 @@ export class SessionManager {
       ...pick('maxTurns', input.maxTurns ?? this.config.maxTurns),
       ...pick('maxBudgetUsd', input.maxBudgetUsd ?? this.config.maxBudgetUsd),
     };
-    const session = new Session(this.deps, {
-      id: newId('s'),
-      project: input.project,
-      cwd: input.cwd,
-      title: clipOneLine(input.prompt, 80),
-      status: 'idle',
-      createdAt: now,
-      updatedAt: now,
-      options,
-      source: input.source,
-      claudeSessionId: null,
-      lastText: null,
-      lastResult: null,
-      costUsd: 0,
-      error: null,
-    });
+    const session = new Session(
+      this.deps,
+      {
+        id: newId('s'),
+        project: input.project,
+        cwd: input.cwd,
+        title: clipOneLine(input.prompt, 80),
+        status: 'idle',
+        createdAt: now,
+        updatedAt: now,
+        options,
+        source: input.source,
+        harness: harness.id,
+        harnessSessionId: null,
+        lastText: null,
+        lastResult: null,
+        costUsd: 0,
+        error: null,
+      },
+      harness,
+    );
     this.sessions.set(session.id, session);
     this.deps.store.saveSession(session.toView());
     this.deps.bus.emit('session', session.toView());
@@ -496,6 +487,16 @@ export class SessionManager {
     }
   }
 
+  private resolveHarness(harnessId?: string): Harness {
+    const id = harnessId ?? this.config.defaultHarness;
+    const harness = this.deps.harnesses.get(id);
+    if (!harness) {
+      const detail = `Unknown harness "${id}". Use one of: ${this.deps.harnesses.ids().join(', ')}.`;
+      throw validationError({ harness: detail }, detail);
+    }
+    return harness;
+  }
+
   private ensureCapacity(): void {
     if (this.activeCount >= this.config.maxActiveSessions) {
       throw tooManyActive(this.activeCount);
@@ -504,16 +505,33 @@ export class SessionManager {
 
   private load(store: Store, bus: Bus): void {
     for (const view of store.listSessions()) {
-      const { prompts: _prompts, queuedMessages: _queued, ...record } = view;
+      const { prompts: _prompts, queuedMessages: _queued, claudeSessionId: _claude, ...record } = view;
+      // A session whose harness is no longer registered still loads (idle) and only
+      // errors with a clear message when someone tries to continue it.
+      const harness =
+        this.deps.harnesses.get(record.harness) ?? this.deps.harnesses.get(this.deps.harnesses.defaultId());
+      if (!harness) continue; // no harness at all registered; nothing to resume with
+      const session = new Session(this.deps, record, harness);
       if (record.status === 'running' || record.status === 'waiting') {
         record.status = 'idle';
         record.error = 'The runner restarted during this turn. Send a message to continue.';
-        store.saveSession({ ...record, prompts: [], queuedMessages: 0 });
-        bus.emit('session', { ...record, prompts: [], queuedMessages: 0 });
+        const reset = recordToView(record, [], 0);
+        store.saveSession(reset);
+        bus.emit('session', reset);
       }
-      this.sessions.set(record.id, new Session(this.deps, record));
+      this.sessions.set(record.id, session);
     }
   }
+}
+
+function recordToView(record: SessionRecord, prompts: Prompt[], queuedMessages: number): SessionView {
+  return {
+    ...record,
+    // Deprecated alias: the harness id for claude sessions, null otherwise.
+    claudeSessionId: record.harness === 'claude' ? record.harnessSessionId : null,
+    prompts,
+    queuedMessages,
+  };
 }
 
 /** Short ids that an LLM can repeat back without mistakes: s_k3x9q2mw. */

@@ -23,6 +23,8 @@ import {
 } from '@/components/ui/alert-dialog.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Skeleton } from '@/components/ui/skeleton.tsx';
+import { HarnessBadge } from '@/features/harnesses/components/HarnessBadge.tsx';
+import { harnessLabel } from '@/features/harnesses/options.ts';
 import { useDeleteSession, useStopSession } from '@/features/sessions/api/mutations.ts';
 import { useEvents, useSession } from '@/features/sessions/api/queries.ts';
 import { Composer } from '@/features/sessions/components/Composer.tsx';
@@ -192,8 +194,11 @@ function SessionPage() {
           </Button>
           <div className="min-w-0 flex-1">
             <h1 className="line-clamp-2 text-sm font-semibold">{session.title || 'Session'}</h1>
-            <p className="truncate text-xs text-muted-foreground">
-              {session.project === '.' ? 'Whole workspace' : session.project}
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="truncate">
+                {session.project === '.' ? 'Whole workspace' : session.project}
+              </span>
+              <HarnessBadge label={harnessLabel(session.harness)} />
             </p>
           </div>
           <StatusPill status={session.status} className="mt-1" />

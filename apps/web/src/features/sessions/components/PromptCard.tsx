@@ -70,7 +70,7 @@ function PermissionCard({
     >
       <p className="flex items-center gap-2 text-xs font-semibold tracking-wide text-ink uppercase">
         <ShieldQuestionIcon aria-hidden="true" className="size-4" />
-        Claude wants to {detail.verb}
+        Agent wants to {detail.verb}
         {prompt.tool ? <span className="font-normal normal-case opacity-70">({prompt.tool})</span> : null}
       </p>
       <pre className="mt-2 max-h-52 overflow-auto rounded-lg bg-ink p-3 font-mono text-[0.8125rem] leading-relaxed break-words whitespace-pre-wrap text-ink-foreground">
@@ -90,7 +90,7 @@ function PermissionCard({
           <Textarea
             value={reason}
             onChange={(event) => setReason(event.target.value)}
-            placeholder="Tell Claude why, or what to do instead (optional)"
+            placeholder="Tell the agent why, or what to do instead (optional)"
             className="min-h-16 bg-background text-sm"
             aria-label="Reason for declining"
           />
@@ -187,12 +187,12 @@ function QuestionCard({
 
   return (
     <section
-      aria-label="Question from Claude"
+      aria-label="Question from the agent"
       className="rounded-xl border border-signal/70 bg-signal/15 p-4 shadow-sm"
     >
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-semibold tracking-wide text-ink uppercase">
-          {current.header || 'Claude asks'}
+          {current.header || 'Agent asks'}
         </p>
         <span className="text-xs text-ink/70">
           {step + 1} of {questions.length}

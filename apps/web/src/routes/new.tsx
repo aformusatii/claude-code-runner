@@ -1,14 +1,17 @@
 import type { PermissionMode } from '@app/shared';
 import { createSessionInputSchema } from '@app/shared';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { AlertTriangleIcon, ArrowLeftIcon, Loader2Icon, PlayIcon } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { AlertTriangleIcon, ArrowLeftIcon, KeyRoundIcon, Loader2Icon, PlayIcon } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
 import { Textarea } from '@/components/ui/textarea.tsx';
+import { useHarnesses, useHarnessModels, useHarnessProviders } from '@/features/harnesses/api/queries.ts';
+import { HarnessPicker } from '@/features/harnesses/components/HarnessPicker.tsx';
+import { harnessFormOptions, needsOpenCodeSetup } from '@/features/harnesses/options.ts';
 import { type CreateSessionBody, useCreateSession } from '@/features/sessions/api/mutations.ts';
-import { useHealth, useProjects } from '@/features/sessions/api/queries.ts';
+import { useProjects } from '@/features/sessions/api/queries.ts';
 import { errorMessage, isApiError } from '@/lib/api-client.ts';
 import { clearDraft, readDraft, writeDraft } from '@/lib/drafts.ts';
 
@@ -17,31 +20,32 @@ export const Route = createFileRoute('/new')({
 });
 
 const MODE_COPY: Record<PermissionMode, { title: string; description: string }> = {
-  default: { title: 'Ask before acting', description: 'Claude asks before commands and edits.' },
+  default: { title: 'Ask before acting', description: 'The agent asks before commands and edits.' },
   acceptEdits: {
     title: 'Auto-approve file edits',
     description: 'File edits run without a prompt; commands still ask.',
   },
   plan: {
     title: 'Read-only, plan only',
-    description: 'Claude investigates and proposes; it changes nothing.',
+    description: 'The agent investigates and proposes; it changes nothing.',
   },
-  auto: { title: 'Auto', description: 'Claude uses its judgement about when to ask.' },
+  auto: { title: 'Auto', description: 'The agent uses its judgement about when to ask.' },
   dontAsk: { title: "Don't ask", description: 'Skip anything that is not already pre-approved.' },
   bypassPermissions: {
     title: 'Bypass all permission checks',
-    description: 'Claude can run anything, including Docker, without asking.',
+    description: 'The agent can run anything, including Docker, without asking.',
   },
 };
 
 function NewSessionPage() {
   const navigate = Route.useNavigate();
   const projects = useProjects();
-  const health = useHealth();
+  const harnesses = useHarnesses();
   const create = useCreateSession();
 
   const [prompt, setPrompt] = useState(() => readDraft('new'));
   const [project, setProject] = useState('');
+  const [harnessId, setHarnessId] = useState('');
   const [mode, setMode] = useState<PermissionMode>('default');
   const [model, setModel] = useState('');
   const [maxTurns, setMaxTurns] = useState('');
@@ -50,13 +54,30 @@ function NewSessionPage() {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
-  const modes = health.data?.permissionModes ?? ['default'];
+  const harnessList = harnesses.data ?? [];
+  const selected = harnessList.find((harness) => harness.id === harnessId);
+  const available = harnessList.find((harness) => harness.available);
+  // Fall back to the first available harness until the list loads or the pick changes.
+  const effectiveId = selected?.id ?? available?.id ?? 'claude';
+  const form = harnessFormOptions(selected ?? available);
+  const models = useHarnessModels(effectiveId);
+  const providers = useHarnessProviders('opencode');
+  const setupCta = needsOpenCodeSetup(harnessList, providers.data ?? []);
+
+  const modes = form.permissionModes;
   const selectedMode = modes.includes(mode) ? mode : (modes[0] ?? 'default');
   const suggestions = useMemo(() => {
     const needle = project.trim().toLowerCase();
     const names = (projects.data ?? []).map((item) => item.name);
     return needle ? names.filter((name) => name.toLowerCase().includes(needle)) : names;
   }, [project, projects.data]);
+
+  useEffect(() => {
+    if (modes.length > 0 && !modes.includes(mode)) {
+      const fallback = modes[0];
+      if (fallback) setMode(fallback);
+    }
+  }, [modes, mode]);
 
   const updatePrompt = (value: string) => {
     setPrompt(value);
@@ -70,6 +91,7 @@ function NewSessionPage() {
     const parsed = createSessionInputSchema.safeParse({
       prompt,
       project: project.trim() || undefined,
+      harness: effectiveId,
       permissionMode: selectedMode,
       model: model.trim() || undefined,
       maxTurns: maxTurns.trim() ? Number(maxTurns) : undefined,
@@ -105,13 +127,26 @@ function NewSessionPage() {
         <div>
           <h1 className="font-heading text-xl font-semibold tracking-tight">New session</h1>
           <p className="text-xs text-muted-foreground">
-            Tell Claude what to do. One job at a time is easiest to follow.
+            Tell the agent what to do. One job at a time is easiest to follow.
           </p>
         </div>
       </div>
 
+      {setupCta ? (
+        <div className="flex items-start gap-2 rounded-xl border border-signal/60 bg-signal/15 p-3 text-sm">
+          <KeyRoundIcon className="mt-0.5 size-4 shrink-0" />
+          <span>
+            OpenCode isn't set up yet — add a provider key first.
+            <Link to="/settings" className="ml-1 font-medium underline underline-offset-2">
+              Open settings
+            </Link>
+            .
+          </span>
+        </div>
+      ) : null}
+
       <div className="space-y-2">
-        <Label htmlFor="prompt">What should Claude do?</Label>
+        <Label htmlFor="prompt">What should the agent do?</Label>
         <Textarea
           id="prompt"
           value={prompt}
@@ -153,6 +188,8 @@ function NewSessionPage() {
         {fields.project ? <p className="text-xs text-destructive">{fields.project}</p> : null}
       </div>
 
+      <HarnessPicker harnesses={harnessList} selected={effectiveId} onSelect={(id) => setHarnessId(id)} />
+
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">Permissions</legend>
         <div className="space-y-2">
@@ -189,7 +226,8 @@ function NewSessionPage() {
         {selectedMode === 'bypassPermissions' ? (
           <p className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-            Claude can run anything, including Docker, without asking. Only use this when you trust the task.
+            The agent can run anything, including Docker, without asking. Only use this when you trust the
+            task.
           </p>
         ) : null}
         {fields.permissionMode ? <p className="text-xs text-destructive">{fields.permissionMode}</p> : null}
@@ -210,32 +248,44 @@ function NewSessionPage() {
               id="model"
               value={model}
               onChange={(event) => setModel(event.target.value)}
-              placeholder="Server default"
+              placeholder={form.modelListing ? 'Harness default' : 'Server default'}
+              list="model-options"
+              autoCapitalize="none"
+              spellCheck={false}
             />
+            <datalist id="model-options">
+              {(models.data ?? []).map((item) => (
+                <option key={item.id} value={item.id} label={item.name} />
+              ))}
+            </datalist>
             {fields.model ? <p className="text-xs text-destructive">{fields.model}</p> : null}
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="maxTurns">Max turns</Label>
-            <Input
-              id="maxTurns"
-              inputMode="numeric"
-              value={maxTurns}
-              onChange={(event) => setMaxTurns(event.target.value)}
-              placeholder="Server default"
-            />
-            {fields.maxTurns ? <p className="text-xs text-destructive">{fields.maxTurns}</p> : null}
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="budget">Budget (USD)</Label>
-            <Input
-              id="budget"
-              inputMode="decimal"
-              value={budget}
-              onChange={(event) => setBudget(event.target.value)}
-              placeholder="Server default"
-            />
-            {fields.maxBudgetUsd ? <p className="text-xs text-destructive">{fields.maxBudgetUsd}</p> : null}
-          </div>
+          {form.showMaxTurns ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="maxTurns">Max turns</Label>
+              <Input
+                id="maxTurns"
+                inputMode="numeric"
+                value={maxTurns}
+                onChange={(event) => setMaxTurns(event.target.value)}
+                placeholder="Server default"
+              />
+              {fields.maxTurns ? <p className="text-xs text-destructive">{fields.maxTurns}</p> : null}
+            </div>
+          ) : null}
+          {form.showMaxBudgetUsd ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="budget">Budget (USD)</Label>
+              <Input
+                id="budget"
+                inputMode="decimal"
+                value={budget}
+                onChange={(event) => setBudget(event.target.value)}
+                placeholder="Server default"
+              />
+              {fields.maxBudgetUsd ? <p className="text-xs text-destructive">{fields.maxBudgetUsd}</p> : null}
+            </div>
+          ) : null}
         </div>
       </details>
 
