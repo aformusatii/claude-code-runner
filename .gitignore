@@ -4,3 +4,5 @@ home/
 data/
 *.log
 /apps/web/dist/
+prompt.md
+test-results/
