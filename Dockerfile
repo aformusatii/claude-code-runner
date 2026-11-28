@@ -92,9 +92,10 @@ RUN ln -s "$(ls -d /app/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/clau
 # by the opencode harness's child env, so the owner's credentials persist and
 # never leak into the image.
 RUN npm install -g @opencode/cli@2.3.0 --no-audit --no-fund
+# The global installer writes into the runtime home while running as root.
+RUN chown -R node:node /home/node
 
 USER node
-# OpenCode creates a log even for --version. Run it as the runtime user.
 RUN opencode --version
 
 EXPOSE 3000
