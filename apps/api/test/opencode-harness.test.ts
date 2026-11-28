@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { afterEach, describe, it } from 'vitest';
+import { OpenCodeClient } from '../src/engine/harness/opencode/client.ts';
+import { createOpenCodeHarness } from '../src/engine/harness/opencode/index.ts';
+import { opencodeChildEnv } from '../src/engine/harness/opencode/server.ts';
+import type {
+  HarnessEvent,
+  HarnessPromptAnswer,
+  HarnessPromptRequest,
+  HarnessQueryOptions,
+} from '../src/engine/harness/types.ts';
+import { FakeOpenCodeServer } from './fake-opencode.ts';
+import { testConfig, waitFor } from './helpers.ts';
+
+const servers: FakeOpenCodeServer[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+});
+
+async function setup() {
+  const fake = new FakeOpenCodeServer();
+  servers.push(fake);
+  await fake.listen();
+  const client = new OpenCodeClient(fake.baseUrl, fake.password);
+  const askCalls: HarnessPromptRequest[] = [];
+  const denyCalls: string[] = [];
+  let askImpl: (request: HarnessPromptRequest) => Promise<HarnessPromptAnswer> = async () => ({
+    kind: 'allow',
+  });
+  const harness = createOpenCodeHarness(testConfig(), {
+    availability: async () => ({ available: true, reason: null }),
+    ensureClient: async () => client,
+    shutdown: () => {},
+  });
+
+  const query = (overrides: Partial<HarnessQueryOptions> = {}) =>
+    harness.query({
+      cwd: '/tmp/work',
+      resumeId: null,
+      options: { permissionMode: 'default' },
+      abort: new AbortController(),
+      ask: (request) => {
+        askCalls.push(request);
+        return askImpl(request);
+      },
+      denyPrompts: (message) => denyCalls.push(message),
+      input: (async function* () {
+        yield 'hello';
+      })(),
+      ...overrides,
+    });
+
+  return { fake, harness, query, askCalls, denyCalls, setAsk: (fn: typeof askImpl) => (askImpl = fn) };
+}
+
+async function collect(run: AsyncIterable<HarnessEvent>): Promise<HarnessEvent[]> {
+  const events: HarnessEvent[] = [];
+  for await (const event of run) events.push(event);
+  return events;
+}
+
+describe('opencode harness', () => {
+  it('creates a session, sends one message, and maps events to runner events', async () => {
+    const { fake, query } = await setup();
+    fake.onPrompt = (sessionID, text) => {
+      fake.emit('session.text.ended', { sessionID, text: `done: ${text}` });
+      fake.emit('session.execution.succeeded', { sessionID });
+    };
+    const events = await collect(query());
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['init', 'text', 'result'],
+    );
+    assert.equal((events[0] as { type: 'init' }).sessionId, 'ses_1');
+    assert.equal((events[2] as { type: 'result' }).ok, true);
+    assert.equal((events[2] as { type: 'result' }).text, 'done: hello');
+    assert.deepEqual(fake.prompts, [{ sessionID: 'ses_1', text: 'hello' }]);
+    assert.deepEqual(fake.agents, ['runner-default']);
+  });
+
+  it('resumes by the stored session id and selects the agent and model for the mode', async () => {
+    const { fake, query } = await setup();
+    fake.onPrompt = (sessionID) => {
+      fake.emit('session.execution.succeeded', { sessionID });
+    };
+    await collect(
+      query({
+        resumeId: 'ses_42',
+        options: { permissionMode: 'plan', model: 'deepseek/deepseek-chat' },
+      }),
+    );
+    assert.deepEqual(fake.prompts, [{ sessionID: 'ses_42', text: 'hello' }]);
+    assert.deepEqual(fake.agents, ['runner-plan']);
+    assert.deepEqual(fake.modelsSet, [{ id: 'deepseek-chat', providerID: 'deepseek' }]);
+  });
+
+  it('resolves a saved bare model ID and surfaces a structured failure', async () => {
+    const { fake, query } = await setup();
+    fake.onPrompt = (sessionID) => {
+      fake.emit('session.execution.failed', {
+        sessionID,
+        error: { data: { message: 'Model unavailable' } },
+      });
+    };
+    const events = await collect(query({ options: { permissionMode: 'default', model: 'deepseek-chat' } }));
+    assert.deepEqual(fake.modelsSet, [{ id: 'deepseek-chat', providerID: 'deepseek' }]);
+    assert.deepEqual(events.at(-1), { type: 'result', ok: false, text: 'Model unavailable' });
+  });
+
+  it('approves a permission with "once"', async () => {
+    const { fake, query, askCalls, setAsk } = await setup();
+    fake.onPrompt = (sessionID) => {
+      fake.emit('permission.asked', {
+        id: 'per_1',
+        sessionID,
+        action: 'shell',
+        resources: ['bash'],
+        message: 'run a command',
+      });
+      fake.emit('session.execution.succeeded', { sessionID });
+    };
+    setAsk(async () => ({ kind: 'allow' }));
+    await collect(query());
+
+    await waitFor(() => fake.permissionReplies.length === 1 && fake.permissionReplies[0]);
+    assert.deepEqual(fake.permissionReplies[0], {
+      sessionID: 'ses_1',
+      requestID: 'per_1',
+      decision: 'once',
+    });
+    assert.equal(askCalls[0]!.kind, 'permission');
+    assert.equal(askCalls[0]!.tool, 'shell');
+  });
+
+  it('rejects a denial with "reject" and mirrors the cascade', async () => {
+    const { fake, query, askCalls, denyCalls, setAsk } = await setup();
+    fake.onPrompt = (sessionID) => {
+      fake.emit('permission.asked', {
+        id: 'per_1',
+        sessionID,
+        action: 'shell',
+        resources: ['bash'],
+        message: 'run a command',
+      });
+      fake.emit('permission.asked', { id: 'per_2', sessionID, action: 'edit', resources: ['file'] });
+      fake.emit('session.execution.succeeded', { sessionID });
+    };
+    let calls = 0;
+    setAsk(async () => {
+      calls += 1;
+      if (calls === 1) return { kind: 'deny', message: 'not allowed' };
+      // The second request stays pending; the cascade (denyPrompts) resolves it
+      // in the real Session, not an independent reply.
+      return new Promise(() => {});
+    });
+    await collect(query());
+
+    await waitFor(() => fake.permissionReplies.length === 1 && fake.permissionReplies[0]);
+    assert.deepEqual(fake.permissionReplies[0], {
+      sessionID: 'ses_1',
+      requestID: 'per_1',
+      decision: 'reject',
+      message: 'not allowed',
+    });
+    assert.deepEqual(denyCalls, ['not allowed']);
+    assert.equal(askCalls.length, 2);
+  });
+
+  it('maps a form to a question prompt and replies with the field answers', async () => {
+    const { fake, query, askCalls, setAsk } = await setup();
+    fake.onPrompt = (sessionID) => {
+      fake.emit('form.created', {
+        sessionID,
+        form: {
+          id: 'frm_1',
+          sessionID,
+          title: 'Pick a color',
+          fields: [
+            {
+              key: 'color',
+              title: 'Color',
+              type: 'string',
+              options: [
+                { value: 'red', label: 'Red', description: '' },
+                { value: 'blue', label: 'Blue', description: '' },
+              ],
+            },
+          ],
+        },
+      });
+      fake.emit('session.execution.succeeded', { sessionID });
+    };
+    setAsk(async () => ({ kind: 'answers', answers: ['red'] }));
+    await collect(query());
+
+    await waitFor(() => fake.formReplies.length === 1 && fake.formReplies[0]);
+    assert.equal(askCalls[0]!.kind, 'question');
+    assert.deepEqual((askCalls[0] as { questions: unknown }).questions, [
+      {
+        question: 'Color',
+        header: 'Pick a color',
+        multiSelect: false,
+        options: [
+          { label: 'Red', description: '' },
+          { label: 'Blue', description: '' },
+        ],
+      },
+    ]);
+    assert.deepEqual(fake.formReplies[0], { sessionID: 'ses_1', formID: 'frm_1', answer: { color: 'red' } });
+  });
+
+  it('interrupts via the server after the session is known', async () => {
+    const { fake, harness, query } = await setup();
+    const run = query();
+    const iterator = run[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    assert.equal((first.value as { type: string }).type, 'init');
+    await run.interrupt();
+    assert.equal(fake.interrupts, 1);
+    void harness;
+  });
+
+  it('throws when the server disconnects mid-turn', async () => {
+    const { fake, query } = await setup();
+    fake.onPrompt = () => {
+      setTimeout(() => void fake.close(), 10);
+    };
+    await assert.rejects(collect(query()), /disconnected/);
+  });
+
+  it('excludes the runner tokens from the child environment', () => {
+    process.env.API_TOKEN = 'secret-api-token';
+    process.env.WEBHOOK_TOKEN = 'secret-webhook-token';
+    try {
+      const config = testConfig();
+      const env = opencodeChildEnv(config, 'pw');
+      assert.equal(env.API_TOKEN, undefined);
+      assert.equal(env.WEBHOOK_TOKEN, undefined);
+      assert.equal(env.OPENCODE_PASSWORD, 'pw');
+      assert.match(env.OPENCODE_CONFIG_CONTENT ?? '', /runner-default/);
+      // Credentials live in the DB under DATA_DIR/opencode, isolated from the user's OpenCode.
+      const base = `${config.dataDir}/opencode`;
+      assert.equal(env.OPENCODE_DB, `${base}/opencode.db`);
+      assert.equal(env.OPENCODE_CONFIG_DIR, `${base}/config`);
+      // XDG dirs are inherited, so the agent's own gh/git/npm keep working.
+      assert.equal(env.XDG_CONFIG_HOME, process.env.XDG_CONFIG_HOME);
+      assert.equal(env.XDG_DATA_HOME, process.env.XDG_DATA_HOME);
+    } finally {
+      delete process.env.API_TOKEN;
+      delete process.env.WEBHOOK_TOKEN;
+    }
+  });
+});

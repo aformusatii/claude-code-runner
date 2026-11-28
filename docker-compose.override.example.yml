@@ -1,0 +1,18 @@
+# Machine-specific additions to docker-compose.yml. Copy this file to
+# docker-compose.override.yml (gitignored) and adjust the names; compose merges
+# the override automatically on `docker compose up`.
+#
+# This example joins an existing Docker network, so a reverse proxy running on
+# that network can reach the app as my-app:3000 instead of through a host IP.
+services:
+  app:
+    # A fixed name, because the proxy addresses the app by container name.
+    container_name: my-app
+    networks:
+      - proxy-network
+
+networks:
+  # Created outside this project (`docker network create proxy-network`), so
+  # compose only joins it and never deletes it.
+  proxy-network:
+    external: true

@@ -1,28 +1,39 @@
 {
-  "name": "claude-code-runner",
-  "version": "0.1.0",
+  "name": "app",
   "private": true,
-  "description": "A small HTTP API that runs Claude Code sessions (Agent SDK) in project folders and hands their questions and permission prompts to another agent.",
-  "license": "MIT",
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "start": "node src/server.ts",
-    "dev": "node --watch src/server.ts",
-    "test": "node --test 'test/**/*.test.ts'",
-    "typecheck": "tsc --noEmit"
-  },
-  "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.321"
+    "dev": "concurrently -n api,web -c blue,magenta \"npm run dev -w @app/api\" \"npm run dev -w @app/web\"",
+    "build": "npm run build -w @app/web",
+    "start": "NODE_ENV=production node apps/api/src/server.ts",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p e2e",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts",
+    "db:generate": "npm run db:generate -w @app/api",
+    "db:migrate": "npm run db:migrate -w @app/api",
+    "db:studio": "npm run db:studio -w @app/api",
+    "icons": "npm run icons -w @app/web",
+    "smoke:opencode": "node scripts/smoke-opencode.ts"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
-    "typescript": "7.0.2"
+    "@biomejs/biome": "^2.5.15",
+    "@playwright/test": "^1.64.1",
+    "@types/node": "^24.19.2",
+    "concurrently": "^10.0.6",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/aformusatii/claude-code-runner.git"
+  "allowScripts": {
+    "better-sqlite3": false,
+    "esbuild": true
   }
 }
