@@ -262,8 +262,9 @@ The harness is chosen per session (`harness` on `POST /api/sessions`, the
 new-session form's picker, or MCP `start_session`), and listed by
 `GET /api/harnesses`. The permission modes you can pick are filtered by what the
 harness supports, and `GET /api/harnesses/:id/models` lists its models. An MCP
-client learns the exact live model ids and defaults from the server
-`initialize` instructions, so no separate discovery call is needed.
+client learns the exact offered model ids and defaults from the server
+`initialize` instructions, so no separate discovery call is needed. The owner
+can choose which models are offered over MCP per harness in Settings.
 
 ### First-time OpenCode setup
 

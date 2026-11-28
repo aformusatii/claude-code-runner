@@ -242,7 +242,7 @@ describe('MCP endpoint', () => {
       .properties.model;
     expect(model.type).toBe('string');
     expect(model.description).toContain('sonnet');
-    expect(model.description).toContain('Claude');
+    expect(model.description).toContain('claude:');
     expect(model.description).not.toContain('deepseek/deepseek-chat');
   });
 

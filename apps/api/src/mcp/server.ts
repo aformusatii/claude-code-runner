@@ -18,9 +18,10 @@ import {
   type ServerContext,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { HarnessCatalog, HarnessCatalogEntry, Service } from '../engine/service.ts';
+import type { HarnessCatalog, Service } from '../engine/service.ts';
 import type { Config } from '../env.ts';
 import { AppError, validationError } from '../lib/errors.ts';
+import { instructions } from './instructions.ts';
 
 const VERSION = '1.0.0';
 
@@ -40,66 +41,30 @@ function followUp(config: Config): { notified: boolean; after: string } {
       };
 }
 
-function instructions(config: Config, catalog: HarnessCatalog): string {
-  const harnesses =
-    catalog.length > 0
-      ? `Harnesses (pass as harness; default ${config.defaultHarness}): ${catalog
-          .map(describeCatalogHarness)
-          .join(' ')} Omit model to use the harness default. Use only these exact model ids.`
-      : 'No harness is configured; sessions cannot start.';
-  return [
-    'claude-code-runner starts agent sessions (Claude Code or OpenCode) in project folders on a private host.',
-    'Every tool returns at once with a handle: sessions look like s_abc12345 and prompts like p_abc12345.',
-    'Pass those handles back to later tools.',
-    followUp(config).notified
-      ? 'You will be told when the agent finishes or asks something.'
-      : 'Nobody is notified when a session ends or asks something: do not poll right after starting one; check with get_session when the user asks.',
-    harnesses,
-    'Do not delete sessions: deletion is only available in the web app and REST API.',
-  ].join(' ');
-}
-
-/** One harness in the initialize instructions, with the current truth about it. */
-function describeCatalogHarness(entry: HarnessCatalogEntry): string {
-  if (!entry.available) {
-    return `${entry.id} (${entry.label}, unavailable: ${entry.reason ?? 'not set up'}): do not use.`;
-  }
-  const models = entry.models.map((model) => model.id).join(', ') || 'none';
-  const claudeNote = entry.id === 'claude' ? ' (or a full claude-* id)' : '';
-  const fallback = entry.defaultModel
-    ? `default ${entry.defaultModel}`
-    : `default: ${entry.label}'s configured default`;
-  return `${entry.id} (${entry.label}, available): models ${models}${claudeNote}; ${fallback}.`;
-}
-
-/** The start_session harness parameter: a strict enum, described from reality. */
+/** The start_session harness parameter: a strict enum, described briefly. */
 function describeHarnessParameter(config: Config, catalog: HarnessCatalog): string {
   const listed =
     catalog
       .map((entry) =>
         entry.available
-          ? `${entry.id} (${entry.label}, available)`
-          : `${entry.id} (${entry.label}, unavailable: ${entry.reason ?? 'not set up'})`,
+          ? `${entry.id} (available)`
+          : `${entry.id} (unavailable: ${entry.reason ?? 'not set up'})`,
       )
       .join(', ') || config.enabledHarnesses.join(', ');
-  return `Which harness runs the session. Enabled: ${listed}. Omit to use the default (${config.defaultHarness}). Unavailable harnesses cannot be used.`;
+  return `Which harness runs the session: ${listed}. Omit for the default (${config.defaultHarness}).`;
 }
 
-/** The start_session model parameter: exact live ids, never an invented example. */
+/** The start_session model parameter: only the models offered over MCP. */
 function describeModelParameter(catalog: HarnessCatalog): string {
-  if (catalog.length === 0) {
-    return 'The model id. Use list_harnesses to see valid ids; omit to use the harness default.';
-  }
+  if (catalog.length === 0) return 'The model id. Omit for the harness default.';
   const parts = catalog.map((entry) => {
-    if (!entry.available) return `${entry.id} (${entry.label}): unavailable, do not use`;
-    const models = entry.models.map((model) => model.id).join(', ') || 'none';
-    const claudeNote = entry.id === 'claude' ? ', or a full claude-* id' : '';
-    const fallback = entry.defaultModel
-      ? `default ${entry.defaultModel}`
-      : `default: ${entry.label}'s configured default`;
-    return `${entry.id} (${entry.label}): ${models}${claudeNote} (${fallback})`;
+    if (!entry.available) return `${entry.id}: unavailable`;
+    const models = entry.offeredModels
+      .map((id) => (id === entry.defaultModel ? `${id} (default)` : id))
+      .join(', ');
+    return `${entry.id}: ${models || 'default only'}`;
   });
-  return `The model id. ${parts.join('. ')}. Use a listed id (Claude also accepts a full claude-* id); omit model to use the harness default.`;
+  return `The model id. ${parts.join('. ')}. Omit for the default.`;
 }
 
 type ToolOutput = { text: string; structured: Record<string, unknown> };
@@ -275,7 +240,7 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
             reason: z.string().nullable(),
             permissionModes: z.array(z.string()),
             defaultModel: z.string().nullable(),
-            models: z.array(z.object({ id: z.string(), name: z.string() })),
+            offeredModels: z.array(z.string()),
           }),
         ),
       }),
@@ -288,12 +253,13 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
             if (!harness.available) {
               return `${harness.label} (${harness.id}): unavailable: ${harness.reason ?? 'not set up'}; do not use.`;
             }
-            const models = harness.models.map((model) => model.id).join(', ') || 'none';
-            const fallback = harness.defaultModel ?? `${harness.label}'s configured default`;
+            const models = harness.offeredModels.join(', ') || 'none';
+            const fallback = harness.defaultModel ?? 'the harness default';
             return `${harness.label} (${harness.id}): available; default ${fallback}; models ${models}; modes ${harness.permissionModes.join(', ')}.`;
           })
           .join(' ');
-        return { text: shown || 'No harnesses.', structured: { harnesses: catalog } };
+        const data = catalog.map(({ models: _models, ...harness }) => harness);
+        return { text: shown || 'No harnesses.', structured: { harnesses: data } };
       }),
   );
 

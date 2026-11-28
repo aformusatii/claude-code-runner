@@ -2,6 +2,7 @@ import {
   harnessIdParamSchema,
   harnessProviderParamSchema,
   setDefaultModelInputSchema,
+  setMcpModelsInputSchema,
   setProviderAuthInputSchema,
 } from '@app/shared';
 import { Hono } from 'hono';
@@ -18,6 +19,22 @@ export function createHarnessRoutes(service: Service) {
     .get('/', async (c) => c.json(await service.harnesses()))
     .get('/:id/models', validate('param', harnessIdParamSchema), async (c) =>
       c.json(await service.harnessModels(c.req.valid('param').id)),
+    )
+    .get('/:id/mcp-models', validate('param', harnessIdParamSchema), async (c) => {
+      const { id } = c.req.valid('param');
+      const models = service.getMcpModels(id);
+      const entry = (await service.catalog()).find((harness) => harness.id === id);
+      return c.json({ models, offered: entry?.offeredModels ?? [] });
+    })
+    .put(
+      '/:id/mcp-models',
+      validate('param', harnessIdParamSchema),
+      validate('json', setMcpModelsInputSchema),
+      async (c) => {
+        const { id } = c.req.valid('param');
+        await service.setMcpModels(id, c.req.valid('json'));
+        return c.body(null, 204);
+      },
     )
     .get('/:id/providers', validate('param', harnessIdParamSchema), async (c) =>
       c.json(await service.harnessProviders(c.req.valid('param').id)),

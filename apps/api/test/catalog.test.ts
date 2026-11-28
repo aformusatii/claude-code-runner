@@ -94,22 +94,22 @@ async function start({
 }
 
 describe('MCP catalog', () => {
-  it('lists the live harnesses, models and canonical defaults in initialize', async () => {
+  it('lists only the offered models and keeps the instructions compact', async () => {
     const app = await start({
       models: [
         { id: 'deepseek-flash', name: 'DeepSeek Flash', providerID: 'deepseek' },
         { id: 'deepseek-chat', name: 'DeepSeek Chat', providerID: 'deepseek' },
       ],
     });
+    app.fakeOc.credentials = [{ id: 'cred_1', integrationID: 'deepseek', active: true }];
     // The live deployment stores this legacy bare id.
     app.runner.store.setSetting('harness:opencode:defaultModel', 'deepseek-flash');
 
     const first = await app.connect();
     const instructions = first.client.getInstructions() ?? '';
-    expect(instructions).toContain('claude (Claude, available): models sonnet, opus, haiku');
-    expect(instructions).toContain('opencode (OpenCode, available)');
-    expect(instructions).toContain('deepseek/deepseek-flash, deepseek/deepseek-chat');
-    expect(instructions).toContain('default deepseek/deepseek-flash');
+    expect(instructions).toContain('claude: sonnet, opus, haiku');
+    expect(instructions).toContain('opencode: deepseek/deepseek-flash (default), deepseek/deepseek-chat');
+    expect(instructions.length).toBeLessThanOrEqual(450);
     await first.close();
 
     // A new model and default through the service must invalidate the cache.
@@ -124,10 +124,138 @@ describe('MCP catalog', () => {
 
     const second = await app.connect();
     const updated = second.client.getInstructions() ?? '';
-    expect(updated).toContain('deepseek/deepseek-pro, opencode/grok-code');
-    expect(updated).toContain('default deepseek/deepseek-pro');
+    expect(updated).toContain('opencode: deepseek/deepseek-pro (default).');
+    expect(updated).not.toContain('opencode/grok-code');
     expect(updated).not.toContain('deepseek/deepseek-flash');
+    expect(updated.length).toBeLessThanOrEqual(450);
     await second.close();
+  });
+
+  it('uses configured providers for the automatic offered list, then the picked list', async () => {
+    const app = await start({
+      models: [
+        { id: 'deepseek-flash', name: 'DeepSeek Flash', providerID: 'deepseek' },
+        { id: 'deepseek-chat', name: 'DeepSeek Chat', providerID: 'deepseek' },
+        { id: 'grok-code', name: 'Grok Code', providerID: 'opencode' },
+      ],
+    });
+    app.fakeOc.credentials = [{ id: 'cred_1', integrationID: 'deepseek', active: true }];
+    app.runner.store.setSetting('harness:opencode:defaultModel', 'deepseek-flash');
+
+    const automatic = await app.request('GET', '/api/harnesses/opencode/mcp-models');
+    expect(automatic.body).toEqual({
+      models: null,
+      offered: ['deepseek/deepseek-flash', 'deepseek/deepseek-chat'],
+    });
+
+    const picked = await app.request('PUT', '/api/harnesses/opencode/mcp-models', {
+      models: ['deepseek/deepseek-chat'],
+    });
+    expect(picked.status).toBe(204);
+    const custom = await app.request('GET', '/api/harnesses/opencode/mcp-models');
+    expect(custom.body).toEqual({
+      models: ['deepseek/deepseek-chat'],
+      offered: ['deepseek/deepseek-flash', 'deepseek/deepseek-chat'],
+    });
+
+    const reset = await app.request('PUT', '/api/harnesses/opencode/mcp-models', { models: null });
+    expect(reset.status).toBe(204);
+    expect((await app.request('GET', '/api/harnesses/opencode/mcp-models')).body).toEqual({
+      models: null,
+      offered: ['deepseek/deepseek-flash', 'deepseek/deepseek-chat'],
+    });
+  });
+
+  it('skips a picked model that vanished and always keeps the default first', async () => {
+    const app = await start({
+      models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash', providerID: 'deepseek' }],
+    });
+    app.runner.store.setSetting('harness:opencode:defaultModel', 'deepseek-flash');
+    app.runner.store.setSetting('harness:opencode:mcpModels', JSON.stringify(['deepseek/deepseek-chat']));
+
+    const got = await app.request('GET', '/api/harnesses/opencode/mcp-models');
+    expect(got.body).toEqual({
+      models: ['deepseek/deepseek-chat'],
+      offered: ['deepseek/deepseek-flash'],
+    });
+  });
+
+  it('validates picked models, invalidates the cache and follows the instructions', async () => {
+    const app = await start({
+      models: [
+        { id: 'deepseek-flash', name: 'DeepSeek Flash', providerID: 'deepseek' },
+        { id: 'deepseek-chat', name: 'DeepSeek Chat', providerID: 'deepseek' },
+        { id: 'deepseek-extra', name: 'DeepSeek Extra', providerID: 'deepseek' },
+      ],
+    });
+    app.fakeOc.credentials = [{ id: 'cred_1', integrationID: 'deepseek', active: true }];
+    app.runner.store.setSetting('harness:opencode:defaultModel', 'deepseek-flash');
+
+    const first = await app.connect();
+    expect(first.client.getInstructions()).toContain('deepseek/deepseek-extra');
+    await first.close();
+
+    const bad = await app.request('PUT', '/api/harnesses/opencode/mcp-models', {
+      models: ['nope'],
+    });
+    expect(bad.status).toBe(400);
+    const detail = (bad.body as { error: { message: string; fields: Record<string, string> } }).error;
+    expect(detail.fields.model).toContain('nope');
+    expect(detail.fields.model).toContain('deepseek/deepseek-extra');
+
+    const picked = await app.request('PUT', '/api/harnesses/opencode/mcp-models', {
+      models: ['deepseek/deepseek-chat', 'deepseek/deepseek-chat'],
+    });
+    expect(picked.status).toBe(204);
+    const got = await app.request('GET', '/api/harnesses/opencode/mcp-models');
+    expect(got.body).toEqual({
+      models: ['deepseek/deepseek-chat'],
+      offered: ['deepseek/deepseek-flash', 'deepseek/deepseek-chat'],
+    });
+
+    const second = await app.connect();
+    const updated = second.client.getInstructions() ?? '';
+    expect(updated).toContain('opencode: deepseek/deepseek-flash (default), deepseek/deepseek-chat');
+    expect(updated).not.toContain('deepseek/deepseek-extra');
+    await second.close();
+  });
+
+  it('refuses an offered-only rule for MCP but lets REST use any live model', async () => {
+    const app = await start({
+      models: [
+        { id: 'deepseek-flash', name: 'DeepSeek Flash', providerID: 'deepseek' },
+        { id: 'deepseek-chat', name: 'DeepSeek Chat', providerID: 'deepseek' },
+      ],
+    });
+    app.runner.store.setSetting('harness:opencode:defaultModel', 'deepseek-flash');
+    await app.request('PUT', '/api/harnesses/opencode/mcp-models', {
+      models: ['deepseek/deepseek-flash'],
+    });
+    const mcp = await app.connect();
+
+    const refused = await mcp.client.callTool({
+      name: 'start_session',
+      arguments: {
+        task: 'say hi',
+        project: 'homelab',
+        harness: 'opencode',
+        model: 'deepseek/deepseek-chat',
+      },
+    });
+    expect(refused.isError).toBe(true);
+    const text = contentText(refused);
+    expect(text).toContain('not offered over MCP');
+    expect(text).toContain('deepseek/deepseek-flash');
+    expect(text).toContain('The default is deepseek/deepseek-flash');
+    await mcp.close();
+
+    const created = await app.request('POST', '/api/sessions', {
+      prompt: 'x',
+      harness: 'opencode',
+      model: 'deepseek/deepseek-chat',
+    });
+    expect(created.status).toBe(201);
+    expect((created.body as { options: { model?: string } }).options.model).toBe('deepseek/deepseek-chat');
   });
 
   it('refuses an unknown model before creating or starting anything', async () => {
@@ -161,7 +289,7 @@ describe('MCP catalog', () => {
     const mcp = await app.connect();
 
     const instructions = mcp.client.getInstructions() ?? '';
-    expect(instructions).toContain('opencode (OpenCode, unavailable: opencode is down): do not use.');
+    expect(instructions).toContain('opencode: unavailable (opencode is down).');
 
     const refused = await mcp.client.callTool({
       name: 'start_session',

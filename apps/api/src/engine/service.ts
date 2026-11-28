@@ -35,7 +35,10 @@ export type HarnessCatalogEntry = {
   reason: string | null;
   permissionModes: PermissionMode[];
   defaultModel: string | null;
+  /** Every live model the harness accepts. */
   models: HarnessModel[];
+  /** The subset MCP may use, canonical ids, default first. */
+  offeredModels: string[];
 };
 export type HarnessCatalog = HarnessCatalogEntry[];
 
@@ -51,8 +54,25 @@ const CLAUDE_MODELS: HarnessModel[] = [
 const CATALOG_TTL_MS = 30_000;
 
 const defaultModelKey = (harnessId: string) => `harness:${harnessId}:defaultModel`;
+const mcpModelsKey = (harnessId: string) => `harness:${harnessId}:mcpModels`;
 const isClaudeModel = (value: string) =>
   CLAUDE_MODELS.some((model) => model.id === value) || value.startsWith('claude-');
+
+/** Stored `harness:<id>:mcpModels`; null means "automatic". */
+function parseMcpModels(value: string | undefined): string[] | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const ids = parsed
+      .filter((id): id is string => typeof id === 'string')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    return ids.length > 0 ? ids : null;
+  } catch {
+    return null;
+  }
+}
 
 export function createService({
   manager,
@@ -115,6 +135,10 @@ export function createService({
       const model = requestedModel
         ? validateModel(harness, requestedModel)
         : (harness.defaultModel ?? undefined);
+      if (sourceKind === 'mcp' && requestedModel && model && !harness.offeredModels.includes(model)) {
+        const detail = offeredModelDetail(harness, model);
+        throw validationError({ model: detail }, detail);
+      }
 
       const resolved = await resolveProject(config.workspaceRoot, input.project);
       const session = await manager.create({
@@ -159,6 +183,7 @@ export function createService({
         ...entry,
         permissionModes: [...entry.permissionModes],
         models: entry.models.map((model) => ({ ...model })),
+        offeredModels: [...entry.offeredModels],
       }));
     },
 
@@ -213,6 +238,38 @@ export function createService({
 
     getDefaultModel(id: string): string | null {
       return store.getSetting(defaultModelKey(id)) ?? null;
+    },
+
+    getMcpModels(id: string): string[] | null {
+      if (!harnesses.get(id)) throw notFound(`Unknown harness "${id}".`);
+      return parseMcpModels(store.getSetting(mcpModelsKey(id)));
+    },
+
+    async setMcpModels(id: string, ids: string[] | null): Promise<void> {
+      const harness = harnesses.get(id);
+      if (!harness) {
+        const detail = `Unknown harness "${id}". Use one of: ${usableHarnessIds(await catalogEntries())}.`;
+        throw validationError({ harness: detail }, detail);
+      }
+      // Validate against the live list, not the short-lived catalog cache, so a
+      // newly added model can be picked immediately.
+      const entry = await loadHarness(harness);
+      if (!entry.available) {
+        const detail = `Harness "${id}" is unavailable: ${entry.reason ?? 'not set up'}.`;
+        throw validationError({ harness: detail }, detail);
+      }
+      if (!ids || ids.length === 0) {
+        store.deleteSetting(mcpModelsKey(id));
+        invalidateCatalog();
+        return;
+      }
+      const canonicalIds: string[] = [];
+      for (const value of ids) {
+        const canonical = validateModel(entry, value);
+        if (!canonicalIds.includes(canonical)) canonicalIds.push(canonical);
+      }
+      store.setSetting(mcpModelsKey(id), JSON.stringify(canonicalIds));
+      invalidateCatalog();
     },
 
     async setDefaultModel(id: string, model: string): Promise<void> {
@@ -327,21 +384,41 @@ export function createService({
     },
   };
 
-  async function listHarnessModels(
-    id: string,
-  ): Promise<{ models: HarnessModel[]; providerModels: ModelInfo[] }> {
+  async function listHarnessModels(id: string): Promise<{
+    models: HarnessModel[];
+    providerModels: ModelInfo[];
+    configuredProviders: Set<string>;
+  }> {
     if (id === 'claude') {
-      return { models: CLAUDE_MODELS.map((model) => ({ ...model })), providerModels: [] };
+      return {
+        models: CLAUDE_MODELS.map((model) => ({ ...model })),
+        providerModels: [],
+        configuredProviders: new Set(),
+      };
     }
     if (id === 'opencode' && opencode) {
       const client = await opencode.ensureClient();
-      const models = await client.listModels();
+      const [models, integrations, credentials] = await Promise.all([
+        client.listModels(),
+        client.listKeyIntegrations(),
+        client.listCredentials(),
+      ]);
+      const configuredProviders = new Set(
+        integrations
+          .filter((integration) =>
+            credentials.some(
+              (credential) => credential.integrationID === integration.id && credential.active !== false,
+            ),
+          )
+          .map((integration) => integration.id),
+      );
       return {
         models: models.map((model) => ({ id: qualifiedModelId(model), name: model.name })),
         providerModels: models,
+        configuredProviders,
       };
     }
-    return { models: [], providerModels: [] };
+    return { models: [], providerModels: [], configuredProviders: new Set() };
   }
 
   async function loadHarness(harness: Harness): Promise<LoadedHarness> {
@@ -358,11 +435,13 @@ export function createService({
 
     let models: HarnessModel[] = [];
     let providerModels: ModelInfo[] = [];
+    let configuredProviders = new Set<string>();
     if (available) {
       try {
         const listed = await listHarnessModels(harness.id);
         models = listed.models;
         providerModels = listed.providerModels;
+        configuredProviders = listed.configuredProviders;
       } catch (error) {
         // A harness whose catalog cannot be listed is reported as unavailable:
         // initialize must never fail because OpenCode is down.
@@ -379,6 +458,15 @@ export function createService({
     const defaultModel =
       canonicalModel(harness.id, providerModels, stored) ??
       canonicalModel(harness.id, providerModels, fallback);
+    const picked = parseMcpModels(store.getSetting(mcpModelsKey(harness.id)));
+    const offeredModels = effectiveOfferedModels(
+      harness.id,
+      models,
+      providerModels,
+      configuredProviders,
+      defaultModel,
+      picked,
+    );
 
     return {
       id: harness.id,
@@ -388,6 +476,7 @@ export function createService({
       permissionModes: [...harness.capabilities.permissionModes],
       defaultModel,
       models,
+      offeredModels,
       providerModels,
     };
   }
@@ -436,6 +525,59 @@ export function createService({
       if (match.bare.length === 1 && single) return qualifiedModelId(single);
     }
     return null;
+  }
+
+  function effectiveOfferedModels(
+    harnessId: string,
+    models: HarnessModel[],
+    providerModels: readonly ModelInfo[],
+    configuredProviders: ReadonlySet<string>,
+    defaultModel: string | null,
+    picked: string[] | null,
+  ): string[] {
+    const liveIds = models.map((model) => model.id);
+    let offered: string[];
+
+    if (picked) {
+      const wanted = new Set<string>();
+      for (const id of picked) {
+        const canonical = canonicalModel(harnessId, providerModels, id);
+        if (canonical && liveIds.includes(canonical)) wanted.add(canonical);
+      }
+      offered = liveIds.filter((id) => wanted.has(id));
+      // A full Claude id is valid even though the alias catalog does not list it.
+      if (harnessId === 'claude') {
+        for (const id of picked) {
+          const canonical = canonicalModel(harnessId, providerModels, id);
+          if (canonical && !offered.includes(canonical)) offered.push(canonical);
+        }
+      }
+    } else if (harnessId === 'opencode') {
+      // Automatic: only providers with a configured key; never the free provider.
+      offered = providerModels
+        .filter((model) => configuredProviders.has(model.providerID))
+        .map(qualifiedModelId)
+        .filter((id) => liveIds.includes(id));
+    } else {
+      offered = [...liveIds];
+    }
+
+    // The default is always offered, and first. It may be a full Claude id that
+    // is not in the alias list.
+    if (defaultModel) offered = [defaultModel, ...offered.filter((id) => id !== defaultModel)];
+    if (offered.length > 0) return offered;
+
+    const [first] = liveIds;
+    if (first) return [first];
+    return defaultModel ? [defaultModel] : [];
+  }
+
+  function offeredModelDetail(entry: LoadedHarness, value: string): string {
+    const offered = entry.offeredModels.join(', ') || 'none';
+    const fallback = entry.defaultModel
+      ? `The default is ${entry.defaultModel}; omit model to use it.`
+      : 'Omit model to use the harness default.';
+    return `Model "${value}" is not offered over MCP for harness ${entry.id}. Use one of: ${offered}. ${fallback}`;
   }
 
   function validateModel(entry: LoadedHarness, selection: string): string {
