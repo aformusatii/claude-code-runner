@@ -44,6 +44,26 @@ export type SetProviderAuthInput = z.infer<typeof setProviderAuthInputSchema>;
 export const setDefaultModelInputSchema = z.object({ model: z.string().trim().min(1) });
 export type SetDefaultModelInput = z.infer<typeof setDefaultModelInputSchema>;
 
+const mcpModelIdsSchema = z.array(z.string().trim().min(1));
+
+/**
+ * Body of PUT /api/harnesses/:id/mcp-models. Accepts the documented object as
+ * well as a bare array; null or [] resets to automatic.
+ */
+export const setMcpModelsInputSchema = z.union([
+  mcpModelIdsSchema.nullable(),
+  z.object({ models: mcpModelIdsSchema.nullable() }).transform((value) => value.models),
+  z.object({ mcpModels: mcpModelIdsSchema.nullable() }).transform((value) => value.mcpModels),
+]);
+export type SetMcpModelsInput = z.infer<typeof setMcpModelsInputSchema>;
+
+/** GET /api/harnesses/:id/mcp-models: the stored choice and the effective list. */
+export const mcpModelsViewSchema = z.object({
+  models: z.array(z.string()).nullable(),
+  offered: z.array(z.string()),
+});
+export type McpModelsView = z.infer<typeof mcpModelsViewSchema>;
+
 export const harnessIdParamSchema = z.object({ id: z.string().min(1) });
 export const harnessProviderParamSchema = z.object({
   id: z.string().min(1),

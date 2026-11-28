@@ -18,9 +18,10 @@ import {
   type ServerContext,
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { Service } from '../engine/service.ts';
+import type { HarnessCatalog, Service } from '../engine/service.ts';
 import type { Config } from '../env.ts';
 import { AppError, validationError } from '../lib/errors.ts';
+import { instructions } from './instructions.ts';
 
 const VERSION = '1.0.0';
 
@@ -40,16 +41,30 @@ function followUp(config: Config): { notified: boolean; after: string } {
       };
 }
 
-function instructions(config: Config): string {
-  return [
-    'claude-code-runner starts agent sessions (Claude Code or OpenCode) in project folders on a private host.',
-    'Every tool returns at once with a handle: sessions look like s_abc12345 and prompts like p_abc12345.',
-    'Pass those handles back to later tools.',
-    followUp(config).notified
-      ? 'You will be told when the agent finishes or asks something.'
-      : 'Nobody is notified when a session ends or asks something: do not poll right after starting one; check with get_session when the user asks.',
-    'Do not delete sessions: deletion is only available in the web app and REST API.',
-  ].join(' ');
+/** The start_session harness parameter: a strict enum, described briefly. */
+function describeHarnessParameter(config: Config, catalog: HarnessCatalog): string {
+  const listed =
+    catalog
+      .map((entry) =>
+        entry.available
+          ? `${entry.id} (available)`
+          : `${entry.id} (unavailable: ${entry.reason ?? 'not set up'})`,
+      )
+      .join(', ') || config.enabledHarnesses.join(', ');
+  return `Which harness runs the session: ${listed}. Omit for the default (${config.defaultHarness}).`;
+}
+
+/** The start_session model parameter: only the models offered over MCP. */
+function describeModelParameter(catalog: HarnessCatalog): string {
+  if (catalog.length === 0) return 'The model id. Omit for the harness default.';
+  const parts = catalog.map((entry) => {
+    if (!entry.available) return `${entry.id}: unavailable`;
+    const models = entry.offeredModels
+      .map((id) => (id === entry.defaultModel ? `${id} (default)` : id))
+      .join(', ');
+    return `${entry.id}: ${models || 'default only'}`;
+  });
+  return `The model id. ${parts.join('. ')}. Omit for the default.`;
 }
 
 type ToolOutput = { text: string; structured: Record<string, unknown> };
@@ -96,7 +111,7 @@ function fallbackPermissionMode(
  * `initialize`. We read it from the request body here and carry it through the
  * request's async context, so `start_session` can record who started a job.
  */
-const clientContext = new AsyncLocalStorage<{ name?: string }>();
+const clientContext = new AsyncLocalStorage<{ name?: string; catalog: HarnessCatalog }>();
 /**
  * A 2025 client sends `clientInfo` only in `initialize`, and stateless serving
  * has no connection to remember it on. Keep the last one as a fallback: the
@@ -106,15 +121,27 @@ let lastInitializeClientName: string | undefined;
 
 /** One MCP server instance per HTTP request (the handler is stateless). */
 export function createRunnerMcpHandler(service: Service, config: Config): McpHttpHandler {
-  const handler = createMcpHandler(() => buildServer(service, config), {
-    legacy: 'stateless',
-    keepAliveMs: 15_000,
-  });
+  const handler = createMcpHandler(
+    () => {
+      const catalog = clientContext.getStore()?.catalog ?? [];
+      return buildServer(service, config, catalog);
+    },
+    {
+      legacy: 'stateless',
+      keepAliveMs: 15_000,
+    },
+  );
   return {
     ...handler,
     async fetch(request, options) {
       const client = await readClientName(request);
-      return clientContext.run(client, () => handler.fetch(request, options));
+      // The catalog is cached in the service, so this does not hit OpenCode on
+      // every request. A failure here must not make initialize fail.
+      const catalog = await service.catalog().catch((error) => {
+        console.error('MCP catalog failed:', error);
+        return [] as HarnessCatalog;
+      });
+      return clientContext.run({ ...client, catalog }, () => handler.fetch(request, options));
     },
   };
 }
@@ -141,10 +168,10 @@ async function readClientName(request: Request): Promise<{ name?: string }> {
   return { name: lastInitializeClientName };
 }
 
-export function buildServer(service: Service, config: Config) {
+export function buildServer(service: Service, config: Config, catalog: HarnessCatalog) {
   const server = new McpServer(
     { name: 'claude-code-runner', version: VERSION },
-    { instructions: instructions(config) },
+    { instructions: instructions(config, catalog) },
   );
 
   const allowed = config.mcpPermissionModes;
@@ -161,11 +188,17 @@ export function buildServer(service: Service, config: Config) {
           .optional()
       : z.string().optional();
 
-  const enabled = config.enabledHarnesses;
-  const harnessSchema = z
-    .enum(enabled as [string, ...string[]], { error: `Use one of: ${enabled.join(', ')}.` })
-    .describe(`Which harness runs the session. Omit to use the default (${config.defaultHarness}).`)
-    .optional();
+  const harnessIds = catalog.length > 0 ? catalog.map((entry) => entry.id) : [...config.enabledHarnesses];
+  const usableHarnesses = catalog.filter((entry) => entry.available).map((entry) => entry.id);
+  const harnessSchema =
+    harnessIds.length > 0
+      ? z
+          .enum(harnessIds as [string, ...string[]], {
+            error: `Not a usable harness. Use one of: ${usableHarnesses.length > 0 ? usableHarnesses.join(', ') : harnessIds.join(', ')}.`,
+          })
+          .describe(describeHarnessParameter(config, catalog))
+          .optional()
+      : z.string().optional();
 
   server.registerTool(
     'list_projects',
@@ -206,6 +239,8 @@ export function buildServer(service: Service, config: Config) {
             available: z.boolean(),
             reason: z.string().nullable(),
             permissionModes: z.array(z.string()),
+            defaultModel: z.string().nullable(),
+            offeredModels: z.array(z.string()),
           }),
         ),
       }),
@@ -213,20 +248,17 @@ export function buildServer(service: Service, config: Config) {
     },
     async () =>
       runTool(async () => {
-        const harnesses = await service.harnesses();
-        const data = harnesses.map((harness) => ({
-          id: harness.id,
-          label: harness.label,
-          available: harness.available,
-          reason: harness.reason,
-          permissionModes: harness.capabilities.permissionModes,
-        }));
-        const shown = data
-          .map(
-            (harness) =>
-              `${harness.label} (${harness.id}): ${harness.available ? 'available' : `unavailable: ${harness.reason ?? 'not set up'}`}; modes ${harness.permissionModes.join(', ')}.`,
-          )
+        const shown = catalog
+          .map((harness) => {
+            if (!harness.available) {
+              return `${harness.label} (${harness.id}): unavailable: ${harness.reason ?? 'not set up'}; do not use.`;
+            }
+            const models = harness.offeredModels.join(', ') || 'none';
+            const fallback = harness.defaultModel ?? 'the harness default';
+            return `${harness.label} (${harness.id}): available; default ${fallback}; models ${models}; modes ${harness.permissionModes.join(', ')}.`;
+          })
           .join(' ');
+        const data = catalog.map(({ models: _models, ...harness }) => harness);
         return { text: shown || 'No harnesses.', structured: { harnesses: data } };
       }),
   );
@@ -247,15 +279,9 @@ export function buildServer(service: Service, config: Config) {
           .optional(),
         harness: harnessSchema,
         permissionMode: permissionModeSchema,
-        // A free string described per harness, so a caller can name a model for
-        // either harness: claude takes sonnet/opus/haiku, opencode provider/model.
-        model: z
-          .string()
-          .trim()
-          .describe(
-            'The model id. claude: sonnet, opus or haiku. opencode: provider/model (e.g. deepseek/deepseek-chat). Omit to use the harness default.',
-          )
-          .optional(),
+        // A free string described from the live catalog, so a caller can name a
+        // model for either harness without a made-up example that may not exist.
+        model: z.string().trim().describe(describeModelParameter(catalog)).optional(),
       }),
       outputSchema: z.object({ session: sessionViewSchema }),
       annotations: { destructiveHint: true, openWorldHint: true },

@@ -7,7 +7,11 @@ function useHarnessCache() {
   const queryClient = useQueryClient();
   return {
     queryClient,
-    invalidate: (id: string) => queryClient.invalidateQueries({ queryKey: harnessKeys.providers(id) }),
+    invalidate: (id: string) => {
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.providers(id) });
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.mcpModels(id) });
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.instructions });
+    },
   };
 }
 
@@ -42,6 +46,24 @@ export function useSetDefaultModel(id: string) {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: harnessKeys.harnesses });
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.mcpModels(id) });
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.instructions });
+    },
+  });
+}
+
+export function useSetMcpModels(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (models: string[] | null) =>
+      apiRequest<void>(`/api/harnesses/${id}/mcp-models`, {
+        method: 'PUT',
+        body: JSON.stringify({ models }),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.mcpModels(id) });
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.harnesses });
+      void queryClient.invalidateQueries({ queryKey: harnessKeys.instructions });
     },
   });
 }

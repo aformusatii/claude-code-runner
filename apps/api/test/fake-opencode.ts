@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { ModelRef } from '../src/engine/harness/opencode/types.ts';
 
 type FakePermission = {
   id: string;
@@ -30,18 +31,18 @@ export class FakeOpenCodeServer {
   readonly password = 'fake-password';
   baseUrl = '';
 
-  providers = [
-    { id: 'deepseek', name: 'DeepSeek', integrationID: 'deepseek' },
-    { id: 'opencode', name: 'OpenCode', integrationID: 'opencode' },
+  integrations = [
+    { id: 'deepseek', name: 'DeepSeek', methods: [{ type: 'key' }] },
+    { id: 'opencode', name: 'OpenCode', methods: [{ type: 'oauth' }] },
   ];
-  models = [{ id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', providerID: 'deepseek' }];
+  models = [{ id: 'deepseek-chat', name: 'DeepSeek Chat', providerID: 'deepseek' }];
   credentials: { id: string; integrationID: string; active: boolean }[] = [];
 
   permissionReplies: { sessionID: string; requestID: string; decision: string; message?: string }[] = [];
   formReplies: { sessionID: string; formID: string; answer: Record<string, unknown> }[] = [];
   prompts: { sessionID: string; text: string }[] = [];
   agents: string[] = [];
-  modelsSet: string[] = [];
+  modelsSet: ModelRef[] = [];
   keysSet: string[] = [];
   deletedCredentials: string[] = [];
   interrupts = 0;
@@ -114,7 +115,7 @@ export class FakeOpenCodeServer {
         return;
       }
       if (method === 'POST' && rest === 'model') {
-        this.modelsSet.push(String((body as { model?: { id?: string } }).model?.id ?? ''));
+        this.modelsSet.push((body as { model: ModelRef }).model);
         res.writeHead(204).end();
         return;
       }
@@ -164,9 +165,9 @@ export class FakeOpenCodeServer {
       res.end(JSON.stringify({ data: this.models }));
       return;
     }
-    if (method === 'GET' && path === '/api/provider') {
+    if (method === 'GET' && path === '/api/integration') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ data: this.providers }));
+      res.end(JSON.stringify({ data: this.integrations }));
       return;
     }
     if (method === 'GET' && path === '/api/credential') {

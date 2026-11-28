@@ -15,6 +15,7 @@ import { createStreamRoutes } from './features/stream/stream.routes.ts';
 import type { StreamHub } from './features/stream/stream-hub.ts';
 import { isAuthorized } from './lib/auth.ts';
 import { AppError, forbiddenOrigin, notFound, payloadTooLarge, unauthorized } from './lib/errors.ts';
+import { instructions } from './mcp/instructions.ts';
 import { registerWebApp } from './static.ts';
 
 const MAX_BODY_BYTES = 1_000_000;
@@ -51,6 +52,8 @@ const OVERVIEW = {
     ['GET /api/sessions', 'All sessions, newest first. ?status=running|waiting|idle|stopped|failed'],
     ['GET /api/harnesses', 'The available agent harnesses and their capabilities.'],
     ['GET /api/harnesses/:id/models', 'The models a harness accepts.'],
+    ['GET /api/harnesses/:id/mcp-models', 'The models offered over MCP, or null for automatic.'],
+    ['GET /api/mcp/instructions', 'The text MCP clients receive at initialize.'],
     [
       'GET /api/sessions/:id',
       'Status, pending prompts, lastText (progress), lastResult (the answer of the finished turn).',
@@ -169,6 +172,9 @@ export function createApp({
   app.route('/api/sessions', createSessionRoutes(service));
   app.route('/api/prompts', createPromptRoutes(service));
   app.route('/api/stream', createStreamRoutes(hub));
+  app.get('/api/mcp/instructions', async (c) =>
+    c.json({ text: instructions(config, await service.catalog()) }),
+  );
 
   // Unknown API paths get a JSON 404 here, so they never fall through to the
   // SPA fallback and come back as index.html.
