@@ -209,7 +209,7 @@ Origin guard: a request with an `Origin` header is refused unless it is in `MCP_
 | Tool | Input | Does |
 |---|---|---|
 | `list_projects` | `query?` | folders Claude can work in (text lists up to 10) |
-| `start_session` | `task`, `project?`, `permissionMode?`, `model?` (`sonnet`, `opus` or `haiku`) | starts a session and returns its handle at once |
+| `start_session` | `task`, `project?`, `harness?`, `permissionMode?`, `model?` | starts a session and returns its handle at once; `initialize` instructions and the parameter descriptions list the live harnesses, model ids and defaults |
 | `list_sessions` | `status?`, `project?`, `limit?` | waiting first, then newest; one line each |
 | `get_session` | `session` (id or project) | status, open prompts, latest answer, cost, last activity |
 | `answer_prompt` | `promptId` + `allow`/`answers`/`text` | same rules as REST |
@@ -256,12 +256,14 @@ vocabulary.
 | Harness | Model id | Permission modes |
 |---|---|---|
 | `claude` | `sonnet`, `opus`, `haiku` | all six |
-| `opencode` | `provider/model` (e.g. `deepseek/deepseek-chat`) | all six, mapped to runner-generated OpenCode agents |
+| `opencode` | `provider/model` (e.g. `deepseek/deepseek-flash`) | all six, mapped to runner-generated OpenCode agents |
 
 The harness is chosen per session (`harness` on `POST /api/sessions`, the
 new-session form's picker, or MCP `start_session`), and listed by
 `GET /api/harnesses`. The permission modes you can pick are filtered by what the
-harness supports, and `GET /api/harnesses/:id/models` lists its models.
+harness supports, and `GET /api/harnesses/:id/models` lists its models. An MCP
+client learns the exact live model ids and defaults from the server
+`initialize` instructions, so no separate discovery call is needed.
 
 ### First-time OpenCode setup
 

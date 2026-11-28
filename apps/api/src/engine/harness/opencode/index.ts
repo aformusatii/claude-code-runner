@@ -12,8 +12,9 @@ import type {
 } from '../types.ts';
 import { agentIdFor } from './agents.ts';
 import type { OpenCodeClient } from './client.ts';
+import { matchModel, toModelRef } from './models.ts';
 import { type OpenCodeBackend, OpenCodeServer } from './server.ts';
-import type { FormInfo } from './types.ts';
+import type { FormInfo, ModelRef } from './types.ts';
 
 /**
  * The OpenCode harness: translates the supervised `opencode serve` child's HTTP
@@ -77,7 +78,7 @@ async function* run(
   yield { type: 'init', sessionId };
 
   await client.setAgent(sessionId, agentIdFor(opts.options.permissionMode));
-  if (opts.options.model) await client.setModel(sessionId, modelRef(opts.options.model));
+  if (opts.options.model) await client.setModel(sessionId, await modelRef(client, opts.options.model));
 
   const text = await readFirst(opts.input);
   if (text === null) return;
@@ -126,7 +127,7 @@ async function* run(
           yield {
             type: 'result',
             ok: false,
-            text: String(event.data.error ?? 'The turn failed.'),
+            text: errorMessage(event.data.error) ?? 'The OpenCode turn failed.',
             ...(costUsd !== undefined ? { costUsd } : {}),
           };
           return;
@@ -238,8 +239,31 @@ async function readFirst(input: HarnessInput): Promise<string | null> {
   return null;
 }
 
-/** Splits a runner model id "provider/model" into an OpenCode Model.Ref. */
-function modelRef(modelId: string): { id: string; providerID: string } {
-  const idx = modelId.indexOf('/');
-  return idx < 0 ? { id: modelId, providerID: modelId } : { id: modelId, providerID: modelId.slice(0, idx) };
+async function modelRef(client: OpenCodeClient, selection: string): Promise<ModelRef> {
+  const models = await client.listModels();
+  const match = matchModel(models, selection);
+  if (match.exact) return toModelRef(match.exact);
+
+  // Older sessions and defaults stored only the catalog's model ID.
+  const [single] = match.bare;
+  if (match.bare.length === 1 && single) return toModelRef(single);
+  if (match.bare.length > 1) {
+    throw new Error(
+      `OpenCode model "${selection}" has multiple providers. Choose a provider-qualified model.`,
+    );
+  }
+
+  // The form also accepts explicit model references outside the visible catalog.
+  const separator = selection.indexOf('/');
+  if (separator > 0 && separator < selection.length - 1) {
+    return { providerID: selection.slice(0, separator), id: selection.slice(separator + 1) };
+  }
+  throw new Error(`OpenCode model "${selection}" is unavailable. Choose a model from the OpenCode catalog.`);
+}
+
+function errorMessage(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() ? value : undefined;
+  if (!value || typeof value !== 'object') return undefined;
+  const error = value as Record<string, unknown>;
+  return errorMessage(error.message) ?? errorMessage(error.data) ?? errorMessage(error.error);
 }

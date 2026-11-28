@@ -42,10 +42,10 @@ export function createHarnessRoutes(service: Service) {
       '/:id/default-model',
       validate('param', harnessIdParamSchema),
       validate('json', setDefaultModelInputSchema),
-      (c) => {
+      async (c) => {
         const { id } = c.req.valid('param');
         const { model } = c.req.valid('json');
-        service.setDefaultModel(id, model);
+        await service.setDefaultModel(id, model);
         return c.body(null, 204);
       },
     );

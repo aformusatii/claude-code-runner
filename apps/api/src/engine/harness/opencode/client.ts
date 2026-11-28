@@ -137,11 +137,15 @@ export class OpenCodeClient {
     return res.data;
   }
 
-  async listProviders(): Promise<{ id: string; name: string; integrationID?: string }[]> {
-    const res = (await this.request('GET', '/api/provider')) as {
-      data: { id: string; name: string; integrationID?: string }[];
+  async listKeyIntegrations(): Promise<{ id: string; name: string }[]> {
+    // The provider endpoint only lists active providers. First-time setup needs the integration catalog.
+    const res = (await this.request('GET', '/api/integration')) as {
+      data: { id: string; name: string; methods: { type: string }[] }[];
     };
-    return res.data;
+    return res.data.filter(
+      (integration) =>
+        integration.id !== 'opencode' && integration.methods.some((method) => method.type === 'key'),
+    );
   }
 
   async listCredentials(): Promise<{ id: string; integrationID: string; active?: boolean }[]> {

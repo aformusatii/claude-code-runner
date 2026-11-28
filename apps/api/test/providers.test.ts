@@ -69,6 +69,13 @@ async function start(): Promise<Started> {
 }
 
 describe('provider credentials', () => {
+  it('lists provider-qualified OpenCode model choices', async () => {
+    const { request } = await start();
+    const models = await request('GET', '/api/harnesses/opencode/models');
+    assert.equal(models.status, 200);
+    assert.deepEqual(models.body, [{ id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat' }]);
+  });
+
   it('lists providers as not configured, then configured after a key is set', async () => {
     const { request } = await start();
     const before = await request('GET', '/api/harnesses/opencode/providers');

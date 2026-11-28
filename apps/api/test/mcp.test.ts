@@ -235,14 +235,15 @@ describe('MCP endpoint', () => {
     expect(tools.find((tool) => tool.name === 'start_session')!.description).toContain('you will hear');
   });
 
-  it('describes the model as a free string per harness', async () => {
+  it('describes the model from the live catalog, without invented examples', async () => {
     const { tools } = await harness.client.listTools();
     const start = tools.find((tool) => tool.name === 'start_session')!;
     const model = (start.inputSchema as { properties: { model: { type?: string; description?: string } } })
       .properties.model;
     expect(model.type).toBe('string');
     expect(model.description).toContain('sonnet');
-    expect(model.description).toContain('provider/model');
+    expect(model.description).toContain('Claude');
+    expect(model.description).not.toContain('deepseek/deepseek-chat');
   });
 
   it('refuses bypassPermissions when the deployment has not opted in', async () => {

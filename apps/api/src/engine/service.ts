@@ -4,15 +4,19 @@ import {
   type HarnessView,
   type Health,
   PERMISSION_MODES,
+  type PermissionMode,
   type Project,
   type SessionEvent,
   type SessionView,
   type SourceKind,
 } from '@app/shared';
 import type { Config } from '../env.ts';
-import { notFound } from '../lib/errors.ts';
+import { notFound, validationError } from '../lib/errors.ts';
+import { matchModel, qualifiedModelId } from './harness/opencode/models.ts';
 import type { OpenCodeBackend } from './harness/opencode/server.ts';
+import type { ModelInfo } from './harness/opencode/types.ts';
 import type { HarnessRegistry } from './harness/registry.ts';
+import type { Harness } from './harness/types.ts';
 import { listProjects, resolveProject } from './projects.ts';
 import type { SessionManager } from './session.ts';
 import type { Store } from './store.ts';
@@ -23,6 +27,20 @@ import type { Store } from './store.ts';
  */
 export type Service = ReturnType<typeof createService>;
 
+/** What MCP and the service agree a harness offers right now. */
+export type HarnessCatalogEntry = {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string | null;
+  permissionModes: PermissionMode[];
+  defaultModel: string | null;
+  models: HarnessModel[];
+};
+export type HarnessCatalog = HarnessCatalogEntry[];
+
+type LoadedHarness = HarnessCatalogEntry & { providerModels: ModelInfo[] };
+
 /** Claude Code's model aliases; the SDK has no live model list endpoint. */
 const CLAUDE_MODELS: HarnessModel[] = [
   { id: 'sonnet', name: 'Sonnet' },
@@ -30,7 +48,11 @@ const CLAUDE_MODELS: HarnessModel[] = [
   { id: 'haiku', name: 'Haiku' },
 ];
 
+const CATALOG_TTL_MS = 30_000;
+
 const defaultModelKey = (harnessId: string) => `harness:${harnessId}:defaultModel`;
+const isClaudeModel = (value: string) =>
+  CLAUDE_MODELS.some((model) => model.id === value) || value.startsWith('claude-');
 
 export function createService({
   manager,
@@ -48,6 +70,13 @@ export function createService({
   const permissionModes = PERMISSION_MODES.filter(
     (mode) => mode !== 'bypassPermissions' || config.allowBypassPermissions,
   );
+
+  // The MCP handler asks for the catalog on every request. Keep it cheap for a
+  // short while; a default-model or provider-auth write invalidates it.
+  let catalogCache: { at: number; value: Promise<LoadedHarness[]> } | null = null;
+  const invalidateCatalog = () => {
+    catalogCache = null;
+  };
 
   return {
     health(): Health {
@@ -79,15 +108,23 @@ export function createService({
       sourceKind: SourceKind,
       client?: string,
     ): Promise<SessionView> {
+      // Validate the harness and model BEFORE resolving the project or creating
+      // anything: a bad request must not leave a session or start a harness.
+      const harness = await resolveHarness(input.harness);
+      const requestedModel = input.model?.trim();
+      const model = requestedModel
+        ? validateModel(harness, requestedModel)
+        : (harness.defaultModel ?? undefined);
+
       const resolved = await resolveProject(config.workspaceRoot, input.project);
       const session = await manager.create({
         prompt: input.prompt,
         project: resolved.project,
         cwd: resolved.cwd,
         source: { kind: sourceKind, ...(client ? { client } : {}) },
-        ...(input.harness ? { harness: input.harness } : {}),
+        harness: harness.id,
         ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
-        ...(input.model ? { model: input.model } : {}),
+        ...(model ? { model } : {}),
         ...(input.maxTurns ? { maxTurns: input.maxTurns } : {}),
         ...(input.maxBudgetUsd ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
       });
@@ -107,77 +144,93 @@ export function createService({
               ...harness.capabilities,
               permissionModes: [...harness.capabilities.permissionModes],
             },
+            // Kept raw here: this endpoint must stay cheap and must not start
+            // OpenCode just to canonicalise a legacy bare default. The catalog
+            // (MCP) returns the canonical id.
             defaultModel: store.getSetting(defaultModelKey(harness.id)) ?? null,
           };
         }),
       );
     },
 
+    async catalog(): Promise<HarnessCatalog> {
+      const entries = await catalogEntries();
+      return entries.map(({ providerModels: _providerModels, ...entry }) => ({
+        ...entry,
+        permissionModes: [...entry.permissionModes],
+        models: entry.models.map((model) => ({ ...model })),
+      }));
+    },
+
     async harnessModels(id: string): Promise<HarnessModel[]> {
       if (!harnesses.get(id)) throw notFound(`Unknown harness "${id}".`);
-      if (id === 'claude') return CLAUDE_MODELS;
-      if (id === 'opencode' && opencode) {
-        const client = await opencode.ensureClient();
-        const models = await client.listModels();
-        return models.map((model) => ({ id: model.id, name: model.name }));
-      }
-      return [];
+      return (await listHarnessModels(id)).models;
     },
 
     async harnessProviders(id: string): Promise<HarnessProvider[]> {
       if (id !== 'opencode' || !opencode) return [];
       const client = await opencode.ensureClient();
       const [providers, credentials, models] = await Promise.all([
-        client.listProviders(),
+        client.listKeyIntegrations(),
         client.listCredentials(),
         client.listModels(),
       ]);
-      return (
-        providers
-          // Key-based providers only: skip the OpenCode Console (OAuth) provider.
-          .filter((provider) => provider.integrationID && provider.id !== 'opencode')
-          .map((provider) => {
-            const configured = credentials.some(
-              (credential) =>
-                credential.integrationID === provider.integrationID && credential.active !== false,
-            );
-            const providerModels = models
-              .filter((model) => model.providerID === provider.id)
-              .map((model) => ({ id: model.id, name: model.name }));
-            return { id: provider.id, name: provider.name, configured, models: providerModels };
-          })
-          .sort((a, b) => (a.id === 'deepseek' ? -1 : b.id === 'deepseek' ? 1 : a.name.localeCompare(b.name)))
-      );
+      return providers
+        .map((provider) => {
+          const configured = credentials.some(
+            (credential) => credential.integrationID === provider.id && credential.active !== false,
+          );
+          const providerModels = models
+            .filter((model) => model.providerID === provider.id)
+            .map((model) => ({ id: qualifiedModelId(model), name: model.name }));
+          return { id: provider.id, name: provider.name, configured, models: providerModels };
+        })
+        .sort((a, b) => (a.id === 'deepseek' ? -1 : b.id === 'deepseek' ? 1 : a.name.localeCompare(b.name)));
     },
 
     /** Forwards a provider key to OpenCode's own auth store. The runner never keeps, logs or returns it. */
     async setProviderAuth(id: string, providerId: string, apiKey: string): Promise<void> {
       const client = await requireOpenCode(id).ensureClient();
-      const provider = (await client.listProviders()).find((entry) => entry.id === providerId);
-      if (!provider?.integrationID) throw notFound(`Unknown provider "${providerId}".`);
-      await client.connectKey(provider.integrationID, apiKey);
+      const provider = (await client.listKeyIntegrations()).find((entry) => entry.id === providerId);
+      if (!provider) throw notFound(`Unknown provider "${providerId}".`);
+      await client.connectKey(provider.id, apiKey);
+      invalidateCatalog();
     },
 
     /** Removes every credential OpenCode holds for a provider. */
     async removeProviderAuth(id: string, providerId: string): Promise<void> {
       const client = await requireOpenCode(id).ensureClient();
-      const provider = (await client.listProviders()).find((entry) => entry.id === providerId);
-      if (!provider?.integrationID) throw notFound(`Unknown provider "${providerId}".`);
+      const provider = (await client.listKeyIntegrations()).find((entry) => entry.id === providerId);
+      if (!provider) throw notFound(`Unknown provider "${providerId}".`);
       const credentials = await client.listCredentials();
       for (const credential of credentials) {
-        if (credential.integrationID === provider.integrationID) {
+        if (credential.integrationID === provider.id) {
           await client.deleteCredential(credential.id);
         }
       }
+      invalidateCatalog();
     },
 
     getDefaultModel(id: string): string | null {
       return store.getSetting(defaultModelKey(id)) ?? null;
     },
 
-    setDefaultModel(id: string, model: string): void {
-      if (!harnesses.get(id)) throw notFound(`Unknown harness "${id}".`);
-      store.setSetting(defaultModelKey(id), model);
+    async setDefaultModel(id: string, model: string): Promise<void> {
+      const harness = harnesses.get(id);
+      if (!harness) {
+        const detail = `Unknown harness "${id}". Use one of: ${usableHarnessIds(await catalogEntries())}.`;
+        throw validationError({ harness: detail }, detail);
+      }
+      // A newly added model must be selectable immediately, so read the live
+      // list instead of the short-lived catalog cache.
+      const entry = await loadHarness(harness);
+      if (!entry.available) {
+        const detail = `Harness "${id}" is unavailable: ${entry.reason ?? 'not set up'}.`;
+        throw validationError({ harness: detail }, detail);
+      }
+      const canonical = validateModel(entry, model);
+      store.setSetting(defaultModelKey(id), canonical);
+      invalidateCatalog();
     },
 
     listSessions(filter: { status?: string; project?: string; limit?: number } = {}): SessionView[] {
@@ -274,6 +327,145 @@ export function createService({
     },
   };
 
+  async function listHarnessModels(
+    id: string,
+  ): Promise<{ models: HarnessModel[]; providerModels: ModelInfo[] }> {
+    if (id === 'claude') {
+      return { models: CLAUDE_MODELS.map((model) => ({ ...model })), providerModels: [] };
+    }
+    if (id === 'opencode' && opencode) {
+      const client = await opencode.ensureClient();
+      const models = await client.listModels();
+      return {
+        models: models.map((model) => ({ id: qualifiedModelId(model), name: model.name })),
+        providerModels: models,
+      };
+    }
+    return { models: [], providerModels: [] };
+  }
+
+  async function loadHarness(harness: Harness): Promise<LoadedHarness> {
+    let available = true;
+    let reason: string | null = null;
+    try {
+      const state = await harness.availability();
+      available = state.available;
+      reason = state.reason;
+    } catch (error) {
+      available = false;
+      reason = errorText(error);
+    }
+
+    let models: HarnessModel[] = [];
+    let providerModels: ModelInfo[] = [];
+    if (available) {
+      try {
+        const listed = await listHarnessModels(harness.id);
+        models = listed.models;
+        providerModels = listed.providerModels;
+      } catch (error) {
+        // A harness whose catalog cannot be listed is reported as unavailable:
+        // initialize must never fail because OpenCode is down.
+        available = false;
+        reason = `Could not list models: ${errorText(error)}`;
+      }
+    }
+
+    // The stored per-harness default wins. DEFAULT_MODEL is claude-only: it is a
+    // Claude alias unless the deployment explicitly set an OpenCode default, and
+    // applying it to every harness sent a Claude alias to OpenCode.
+    const stored = store.getSetting(defaultModelKey(harness.id));
+    const fallback = harness.id === 'claude' ? config.model : undefined;
+    const defaultModel =
+      canonicalModel(harness.id, providerModels, stored) ??
+      canonicalModel(harness.id, providerModels, fallback);
+
+    return {
+      id: harness.id,
+      label: harness.label,
+      available,
+      reason,
+      permissionModes: [...harness.capabilities.permissionModes],
+      defaultModel,
+      models,
+      providerModels,
+    };
+  }
+
+  async function catalogEntries(): Promise<LoadedHarness[]> {
+    const cached = catalogCache;
+    if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
+    const value = Promise.all(harnesses.list().map(loadHarness));
+    catalogCache = { at: Date.now(), value };
+    value.catch(() => {
+      if (catalogCache?.value === value) catalogCache = null;
+    });
+    return value;
+  }
+
+  async function resolveHarness(id?: string): Promise<LoadedHarness> {
+    const entries = await catalogEntries();
+    const wanted = id?.trim() || harnesses.defaultId();
+    const entry = entries.find((candidate) => candidate.id === wanted);
+    if (!entry) {
+      const detail = `Unknown harness "${wanted}". Use one of: ${usableHarnessIds(entries)}.`;
+      throw validationError({ harness: detail }, detail);
+    }
+    if (!entry.available) {
+      const usable = entries.filter((candidate) => candidate.available).map((candidate) => candidate.id);
+      const detail = `Harness "${wanted}" is unavailable: ${entry.reason ?? 'not set up'}. ${
+        usable.length > 0 ? `Use one of: ${usable.join(', ')}.` : 'No harness is available right now.'
+      }`;
+      throw validationError({ harness: detail }, detail);
+    }
+    return entry;
+  }
+
+  function canonicalModel(
+    harnessId: string,
+    providerModels: readonly ModelInfo[],
+    selection: string | undefined,
+  ): string | null {
+    const value = selection?.trim();
+    if (!value) return null;
+    if (harnessId === 'claude') return isClaudeModel(value) ? value : null;
+    if (harnessId === 'opencode') {
+      const match = matchModel(providerModels, value);
+      if (match.exact) return qualifiedModelId(match.exact);
+      const [single] = match.bare;
+      if (match.bare.length === 1 && single) return qualifiedModelId(single);
+    }
+    return null;
+  }
+
+  function validateModel(entry: LoadedHarness, selection: string): string {
+    const value = selection.trim();
+    const canonical = canonicalModel(entry.id, entry.providerModels, value);
+    if (canonical) return canonical;
+    const detail = unknownModelDetail(entry, value);
+    throw validationError({ model: detail }, detail);
+  }
+
+  function unknownModelDetail(entry: LoadedHarness, value: string): string {
+    const ids = entry.models.map((model) => model.id);
+    const omit = entry.defaultModel
+      ? `or omit model to use the default (${entry.defaultModel}).`
+      : 'or omit model to use the harness default.';
+    if (entry.id === 'claude') {
+      return `Unknown model "${value}" for harness claude. Use one of: ${ids.join(', ')}, or a full Claude model id starting with "claude-"; ${omit}`;
+    }
+    const match = matchModel(entry.providerModels, value);
+    if (match.bare.length > 1) {
+      return `Model "${value}" matches more than one provider for harness ${entry.id}. Use one of: ${match.bare.map(qualifiedModelId).join(', ')}, ${omit}`;
+    }
+    return `Unknown model "${value}" for harness ${entry.id}. Use one of: ${ids.join(', ') || 'no models are available'}, ${omit}`;
+  }
+
+  function usableHarnessIds(entries: LoadedHarness[]): string {
+    const usable = entries.filter((entry) => entry.available).map((entry) => entry.id);
+    return usable.join(', ') || entries.map((entry) => entry.id).join(', ') || 'none';
+  }
+
   function requireOpenCode(id: string): OpenCodeBackend {
     if (id !== 'opencode' || !opencode) {
       throw notFound('Provider management is only available for the opencode harness.');
@@ -284,4 +476,8 @@ export function createService({
 
 function describeSession(session: SessionView): string {
   return `${session.id} (${session.project}, ${session.status}, "${session.title.slice(0, 40)}")`;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

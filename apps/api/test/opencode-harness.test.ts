@@ -91,7 +91,20 @@ describe('opencode harness', () => {
     );
     assert.deepEqual(fake.prompts, [{ sessionID: 'ses_42', text: 'hello' }]);
     assert.deepEqual(fake.agents, ['runner-plan']);
-    assert.deepEqual(fake.modelsSet, ['deepseek/deepseek-chat']);
+    assert.deepEqual(fake.modelsSet, [{ id: 'deepseek-chat', providerID: 'deepseek' }]);
+  });
+
+  it('resolves a saved bare model ID and surfaces a structured failure', async () => {
+    const { fake, query } = await setup();
+    fake.onPrompt = (sessionID) => {
+      fake.emit('session.execution.failed', {
+        sessionID,
+        error: { data: { message: 'Model unavailable' } },
+      });
+    };
+    const events = await collect(query({ options: { permissionMode: 'default', model: 'deepseek-chat' } }));
+    assert.deepEqual(fake.modelsSet, [{ id: 'deepseek-chat', providerID: 'deepseek' }]);
+    assert.deepEqual(events.at(-1), { type: 'result', ok: false, text: 'Model unavailable' });
   });
 
   it('approves a permission with "once"', async () => {

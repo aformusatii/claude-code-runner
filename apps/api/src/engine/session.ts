@@ -400,7 +400,9 @@ export class SessionManager {
     const now = new Date().toISOString();
     const options: SessionOptions = {
       permissionMode,
-      ...pick('model', input.model ?? this.config.model),
+      // The service resolves the effective default (stored per-harness value,
+      // then DEFAULT_MODEL for claude only) before it gets here.
+      ...pick('model', input.model),
       ...pick('maxTurns', input.maxTurns ?? this.config.maxTurns),
       ...pick('maxBudgetUsd', input.maxBudgetUsd ?? this.config.maxBudgetUsd),
     };
