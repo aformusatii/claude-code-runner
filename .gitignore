@@ -29,3 +29,5 @@ requests.http
 # Runner home (contains Claude/gh credentials) and SQLite data.
 home/
 data/
+
+*.log
