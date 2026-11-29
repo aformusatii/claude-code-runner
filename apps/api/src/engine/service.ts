@@ -108,9 +108,7 @@ export function createService({
   store: Store;
   opencode?: OpenCodeBackend;
 }) {
-  const permissionModes = PERMISSION_MODES.filter(
-    (mode) => mode !== 'bypassPermissions' || config.allowBypassPermissions,
-  );
+  const permissionModes = PERMISSION_MODES;
 
   // The MCP handler asks for the catalog on every request. Keep it cheap for a
   // short while; a default-model or provider-auth write invalidates it.
@@ -230,10 +228,6 @@ export function createService({
       }
       if (!entry.permissionModes.includes(input.permissionMode)) {
         const detail = `The "${entry.id}" harness does not support permissionMode "${input.permissionMode}". It supports: ${entry.permissionModes.join(', ')}.`;
-        throw validationError({ permissionMode: detail }, detail);
-      }
-      if (input.permissionMode === 'bypassPermissions' && !config.allowBypassPermissions) {
-        const detail = 'bypassPermissions is disabled on this runner (ALLOW_BYPASS_PERMISSIONS).';
         throw validationError({ permissionMode: detail }, detail);
       }
       const canonicalModel = input.model ? validateModel(entry, input.model) : null;
@@ -625,9 +619,8 @@ export function createService({
   /**
    * The operator's configured default permission mode (Settings, then
    * PERMISSION_MODE). It is applied as-is to every session whose caller omits a
-   * mode, including over MCP: MCP_PERMISSION_MODES only limits an explicit
-   * choice. Harness support is checked when a session starts; this never
-   * silently downgrades a configured value.
+   * mode. Harness support is checked when a session starts; this never silently
+   * downgrades a configured value.
    */
   function configuredPermissionMode(): PermissionMode {
     const stored = store.getSetting(defaultPermissionModeKey)?.trim();

@@ -38,7 +38,8 @@ const BYPASS_SYSTEM_PROMPT_APPEND =
  */
 export function createClaudeHarness(config: Config, queryFn: QueryFn = query): Harness {
   const capabilities: HarnessCapabilities = {
-    // Bypass is declared here; the service still gates it on ALLOW_BYPASS_PERMISSIONS.
+    // Every supported mode is declared here; the service validates the chosen
+    // mode against these capabilities.
     permissionModes: PERMISSION_MODES,
     questions: true,
     cost: true,

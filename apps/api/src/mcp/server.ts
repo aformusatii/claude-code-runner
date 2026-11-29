@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   listProjectsInputSchema,
+  PERMISSION_MODES,
   type PermissionMode,
   type Prompt,
   SESSION_STATUSES,
@@ -82,13 +83,13 @@ const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
 };
 
 /**
- * Describes the explicit permission-mode choice. The configured default is not
- * filtered by `MCP_PERMISSION_MODES`; this list only limits what a caller may
- * name explicitly.
+ * Describes the explicit permission-mode choice. There is only one rule: the
+ * chosen mode must be supported by the selected harness (validated in the
+ * service).
  */
-function describePermissionModes(allowed: readonly PermissionMode[]): string {
-  const modes = allowed.map((mode) => `${mode}: ${MODE_DESCRIPTIONS[mode]}`).join(' ');
-  return `Which permission mode to run in. Omit to use the runner default. Explicit choices are limited to this list. ${modes}`;
+function describePermissionModes(): string {
+  const modes = PERMISSION_MODES.map((mode) => `${mode}: ${MODE_DESCRIPTIONS[mode]}`).join(' ');
+  return `Which permission mode to run in. Omit to use the runner default. ${modes}`;
 }
 
 /**
@@ -161,19 +162,14 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
     { instructions: instructions(config, catalog) },
   );
 
-  const allowed = config.mcpPermissionModes;
-  // A strict enum so the model sees exactly which modes it may choose, with a
-  // readable error for an unknown string from an older client. When no mode is
-  // allowed the schema stays a plain string and the handler rejects everything.
-  const permissionModeSchema =
-    allowed.length > 0
-      ? z
-          .enum(allowed as [PermissionMode, ...PermissionMode[]], {
-            error: `Not allowed over MCP. Use one of: ${allowed.join(', ')}.`,
-          })
-          .describe(describePermissionModes(allowed))
-          .optional()
-      : z.string().optional();
+  // Every mode is offerable; the service rejects one the chosen harness does
+  // not support with a readable message.
+  const permissionModeSchema = z
+    .enum(PERMISSION_MODES, {
+      error: `Not a permission mode. Use one of: ${PERMISSION_MODES.join(', ')}.`,
+    })
+    .describe(describePermissionModes())
+    .optional();
 
   const harnessIds = catalog.length > 0 ? catalog.map((entry) => entry.id) : [...config.enabledHarnesses];
   const usableHarnesses = catalog.filter((entry) => entry.available).map((entry) => entry.id);
@@ -273,9 +269,7 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
       // session in source.client (same as the original single start tool).
       const client = clientName(ctx);
       return runTool(async () => {
-        // The service applies the configured default permission mode as-is;
-        // MCP_PERMISSION_MODES only limits an explicit choice, which this tool
-        // does not take.
+        // The service applies the configured default permission mode as-is.
         const session = await service.createSession({ prompt: task, project }, 'mcp', client);
         return {
           text: `Started session ${session.id} in ${session.project === '.' ? 'the whole workspace' : session.project}. ${followUp(config).after}`,
@@ -311,20 +305,15 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
     async ({ task, project, harness, permissionMode, model }, ctx) => {
       const client = clientName(ctx);
       return runTool(async () => {
-        // MCP_PERMISSION_MODES restricts only an explicit choice; an omitted
-        // permissionMode uses the configured default as-is in the service.
-        if (permissionMode && !allowed.includes(permissionMode as PermissionMode)) {
-          throw validationError({
-            permissionMode: `Not allowed over MCP. Use one of: ${allowed.join(', ') || 'no explicit modes'}.`,
-          });
-        }
+        // An omitted permissionMode uses the configured default as-is; an
+        // explicit one is validated against the harness in the service.
         const defaults = await service.sessionDefaults(harness);
         const session = await service.createSession(
           {
             prompt: task,
             project,
             harness: defaults.harness,
-            ...(permissionMode ? { permissionMode: permissionMode as PermissionMode } : {}),
+            ...(permissionMode ? { permissionMode } : {}),
             ...(model ? { model } : {}),
           },
           'mcp',

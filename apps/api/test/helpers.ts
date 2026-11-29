@@ -111,7 +111,6 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     maxActiveSessions: 3,
     promptTimeoutMs: 60_000,
     permissionMode: 'default',
-    allowBypassPermissions: false,
     model: undefined,
     maxTurns: undefined,
     maxBudgetUsd: undefined,
@@ -122,7 +121,6 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     opencodePath: undefined,
     defaultHarness: 'claude',
     enabledHarnesses: ['claude'],
-    mcpPermissionModes: ['default', 'plan', 'acceptEdits'],
     mcpAllowedOrigins: [],
     ...overrides,
   };

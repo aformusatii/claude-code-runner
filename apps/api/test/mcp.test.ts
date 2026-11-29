@@ -211,17 +211,23 @@ describe('MCP endpoint', () => {
     expect(idle.lastResult?.text).toContain('servarr');
   });
 
-  it('lists the allowed permission modes in the advanced start input schema', async () => {
+  it('accepts every permission mode in the advanced start input schema', async () => {
     const { tools } = await harness.client.listTools();
     const start = tools.find((tool) => tool.name === 'start_session_advanced')!;
     const permissionMode = (
       start.inputSchema as { properties: { permissionMode: { enum?: string[]; description?: string } } }
     ).properties.permissionMode;
-    expect(permissionMode.enum).toEqual(['default', 'plan', 'acceptEdits']);
+    expect(permissionMode.enum).toEqual([
+      'default',
+      'acceptEdits',
+      'plan',
+      'auto',
+      'dontAsk',
+      'bypassPermissions',
+    ]);
     expect(permissionMode.description).toContain('default:');
     expect(permissionMode.description).toContain('acceptEdits:');
-    expect(permissionMode.description).toContain('plan:');
-    expect(permissionMode.description).not.toContain('bypassPermissions');
+    expect(permissionMode.description).toContain('bypassPermissions:');
   });
 
   it('offers a simple preferred tool and a full advanced tool', async () => {
@@ -327,13 +333,9 @@ describe('MCP endpoint', () => {
     );
   });
 
-  it('uses the stored bypass default when MCP_PERMISSION_MODES allows it, and records the client', async () => {
+  it('uses the stored bypass default and records the client on both tools', async () => {
     await harness.close();
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'default',
-      mcpPermissionModes: ['default', 'bypassPermissions'],
-    });
+    await startMcp(defaultScript);
     await harness.runner.service.setSessionDefaults({
       harness: 'claude',
       permissionMode: 'bypassPermissions',
@@ -351,33 +353,6 @@ describe('MCP endpoint', () => {
       ).session;
       expect(session.options.permissionMode, name).toBe('bypassPermissions');
       expect(session.source.kind).toBe('mcp');
-      expect(session.source.client, name).toBe('test-client');
-    }
-  });
-
-  it('applies a stored bypass default even when MCP_PERMISSION_MODES omits bypass', async () => {
-    await harness.close();
-    // The default MCP list is default,plan,acceptEdits: bypass is NOT listed.
-    await startMcp(defaultScript, { allowBypassPermissions: true });
-    await harness.runner.service.setSessionDefaults({
-      harness: 'claude',
-      permissionMode: 'bypassPermissions',
-      model: null,
-      project: null,
-    });
-
-    for (const name of ['start_session', 'start_session_advanced'] as const) {
-      const started = await harness.client.callTool({
-        name,
-        arguments: { task: 'say hi', project: 'homelab' },
-      });
-      expect(started.isError, name).toBeFalsy();
-      const session = (
-        started.structuredContent as {
-          session: { options: { permissionMode: string }; source: { client?: string } };
-        }
-      ).session;
-      expect(session.options.permissionMode, name).toBe('bypassPermissions');
       expect(session.source.client, name).toBe('test-client');
     }
   });
@@ -408,29 +383,9 @@ describe('MCP endpoint', () => {
     expect(model.description).not.toContain('deepseek/deepseek-chat');
   });
 
-  it('refuses an explicit bypassPermissions not listed in MCP_PERMISSION_MODES', async () => {
+  it('accepts an explicit bypassPermissions over MCP', async () => {
     await harness.close();
-    // REST may allow bypass, but MCP only does when it is listed AND opted in.
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'bypassPermissions',
-    });
-
-    const refused = await harness.client.callTool({
-      name: 'start_session_advanced',
-      arguments: { task: 'do everything', project: 'homelab', permissionMode: 'bypassPermissions' },
-    });
-    expect(refused.isError).toBe(true);
-    expect((refused.content as { text: string }[])[0]!.text).toContain('Not allowed over MCP');
-  });
-
-  it('starts a bypassPermissions session over MCP only when opted in', async () => {
-    await harness.close();
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'default',
-      mcpPermissionModes: ['default', 'bypassPermissions'],
-    });
+    await startMcp(defaultScript, { permissionMode: 'default' });
 
     const started = await harness.client.callTool({
       name: 'start_session_advanced',
@@ -442,13 +397,9 @@ describe('MCP endpoint', () => {
     expect(session.options.permissionMode).toBe('bypassPermissions');
   });
 
-  it('applies the PERMISSION_MODE bypass default regardless of the MCP list', async () => {
+  it('applies the PERMISSION_MODE bypass default', async () => {
     await harness.close();
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'bypassPermissions',
-      mcpPermissionModes: ['default'],
-    });
+    await startMcp(defaultScript, { permissionMode: 'bypassPermissions' });
 
     const started = await harness.client.callTool({
       name: 'start_session_advanced',

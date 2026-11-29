@@ -177,7 +177,7 @@ export function SessionDefaultsSection() {
               Save defaults
             </Button>
             <p className="text-xs text-muted-foreground">
-              Applies to every session, including MCP; MCP_PERMISSION_MODES only limits an explicit request.
+              Applies to every session unless a request explicitly passes another mode.
             </p>
           </div>
         </div>

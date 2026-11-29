@@ -220,22 +220,8 @@ describe('GET/PUT /api/session-defaults', () => {
     );
   });
 
-  it('refuses bypassPermissions unless the runner opted in', async () => {
+  it('accepts bypassPermissions as the default and applies it to REST sessions', async () => {
     const { request } = await app(async () => 'ok');
-    const refused = await request('PUT', '/api/session-defaults', {
-      harness: 'claude',
-      permissionMode: 'bypassPermissions',
-      model: null,
-      project: null,
-    });
-    assert.equal(refused.status, 400);
-    expect(
-      (refused.body as { error: { fields: Record<string, string> } }).error.fields.permissionMode,
-    ).toContain('ALLOW_BYPASS_PERMISSIONS');
-  });
-
-  it('applies a stored bypass default to REST sessions even though it is not an MCP choice', async () => {
-    const { request } = await app(async () => 'ok', { allowBypassPermissions: true });
     const put = await request('PUT', '/api/session-defaults', {
       harness: 'claude',
       permissionMode: 'bypassPermissions',
