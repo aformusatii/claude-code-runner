@@ -292,6 +292,38 @@ describe('MCP endpoint', () => {
     });
   });
 
+  it('treats default-like project values as the configured default folder over MCP', async () => {
+    await harness.close();
+    await startMcp(defaultScript, { maxActiveSessions: 20 });
+    await harness.runner.service.setSessionDefaults({
+      harness: 'claude',
+      permissionMode: 'default',
+      model: null,
+      project: 'homelab',
+    });
+
+    for (const project of ['default', 'DEFAULT', ' Default ', ' ', '', '.']) {
+      const started = await harness.client.callTool({
+        name: 'start_session',
+        arguments: { task: 'say hi', project },
+      });
+      expect(started.isError, JSON.stringify(project)).toBeFalsy();
+      expect(
+        (started.structuredContent as { session: { project: string } }).session.project,
+        JSON.stringify(project),
+      ).toBe('homelab');
+    }
+
+    const real = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'say hi', project: 'EchoDotClientV1' },
+    });
+    expect(real.isError).toBeFalsy();
+    expect((real.structuredContent as { session: { project: string } }).session.project).toBe(
+      'EchoDotClientV1',
+    );
+  });
+
   it('never uses a stored bypass default over MCP', async () => {
     await harness.close();
     await startMcp(defaultScript, { allowBypassPermissions: true });

@@ -66,6 +66,19 @@ const defaultProjectKey = 'defaults:project';
 const isClaudeModel = (value: string) =>
   CLAUDE_MODELS.some((model) => model.id === value) || value.startsWith('claude-');
 
+/**
+ * LLM MCP clients fill optional fields instead of omitting them and copy the
+ * word "default" from the description. Treat "", ".", whitespace and "default"
+ * (any case) as "not specified", so they use the configured default project and
+ * then the workspace root. Consequence: a real folder named "default" cannot be
+ * reached by that name; use another folder or an explicit relative path.
+ */
+function normalizeProjectInput(project: string | undefined): string | undefined {
+  const value = project?.trim();
+  if (!value || value === '.' || value.toLowerCase() === 'default') return undefined;
+  return value;
+}
+
 /** Stored `harness:<id>:mcpModels`; null means "automatic". */
 function parseMcpModels(value: string | undefined): string[] | null {
   if (!value) return null;
@@ -155,7 +168,7 @@ export function createService({
       // An omitted project uses the stored default; nothing stored keeps the
       // historical "whole workspace" fallback. A bad stored folder gets a
       // sentence that says how to fix it, unlike a raw path error.
-      const requestedProject = input.project?.trim();
+      const requestedProject = normalizeProjectInput(input.project);
       const defaultProject = store.getSetting(defaultProjectKey)?.trim();
       let resolved: { project: string; cwd: string };
       try {

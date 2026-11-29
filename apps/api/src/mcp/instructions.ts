@@ -15,7 +15,7 @@ export function instructions(config: Config, catalog: HarnessCatalog): string {
   return [
     'Runs agents in project folders.',
     'Prefer start_session; use start_session_advanced only when the user explicitly names a harness, model or permission mode.',
-    'Pass project when the user names a folder; omit it for the default.',
+    'Pass project only when the user names a folder; otherwise omit it.',
     followUp,
     harnesses,
   ].join(' ');

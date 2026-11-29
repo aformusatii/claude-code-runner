@@ -274,7 +274,7 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
           .string()
           .trim()
           .describe(
-            'A folder name from list_projects. Pass it when the user names a folder; omit it to use the runner default project folder.',
+            'Folder name from list_projects, only when the user names a folder. Otherwise leave it out ("default", "." or "" also mean the configured default folder).',
           )
           .optional(),
       }),
@@ -313,7 +313,7 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
           .string()
           .trim()
           .describe(
-            'A folder name from list_projects. Pass it when the user names a folder; omit it to use the runner default project folder.',
+            'Folder name from list_projects, only when the user names a folder. Otherwise leave it out ("default", "." or "" also mean the configured default folder).',
           )
           .optional(),
         harness: harnessSchema,

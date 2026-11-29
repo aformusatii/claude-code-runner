@@ -149,6 +149,34 @@ describe('GET/PUT /api/session-defaults', () => {
     expect((created.body as { project: string }).project).toBe('.');
   });
 
+  it('treats default-like project values as the configured default folder', async () => {
+    const { request } = await app(async () => 'ok', { maxActiveSessions: 20 });
+    await request('PUT', '/api/session-defaults', {
+      harness: 'claude',
+      permissionMode: 'default',
+      model: null,
+      project: 'homelab',
+    });
+    for (const project of ['default', 'DEFAULT', ' Default ', ' ', '', '.']) {
+      const created = await request('POST', '/api/sessions', { prompt: 'x', project });
+      assert.equal(created.status, 201, JSON.stringify(project));
+      expect((created.body as { project: string }).project).toBe('homelab');
+    }
+    // A real folder name still wins.
+    const real = await request('POST', '/api/sessions', { prompt: 'y', project: 'EchoDotClientV1' });
+    assert.equal(real.status, 201);
+    expect((real.body as { project: string }).project).toBe('EchoDotClientV1');
+  });
+
+  it('falls back to the workspace root for default-like values with no default folder', async () => {
+    const { request } = await app(async () => 'ok', { maxActiveSessions: 20 });
+    for (const project of ['default', '.', '', ' ']) {
+      const created = await request('POST', '/api/sessions', { prompt: 'x', project });
+      assert.equal(created.status, 201, JSON.stringify(project));
+      expect((created.body as { project: string }).project).toBe('.');
+    }
+  });
+
   it('explains a stored default project that no longer exists', async () => {
     const { request, runner } = await app(async () => 'ok');
     runner.store.setSetting('defaults:project', 'gone');
