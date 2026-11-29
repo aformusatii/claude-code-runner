@@ -81,27 +81,14 @@ const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
     'Runs every tool without asking and without questions. Use only when the user explicitly says not to ask / to give full permissions / to just do it.',
 };
 
-/** One readable sentence listing the modes this deployment allows over MCP. */
+/**
+ * Describes the explicit permission-mode choice. The configured default is not
+ * filtered by `MCP_PERMISSION_MODES`; this list only limits what a caller may
+ * name explicitly.
+ */
 function describePermissionModes(allowed: readonly PermissionMode[]): string {
   const modes = allowed.map((mode) => `${mode}: ${MODE_DESCRIPTIONS[mode]}`).join(' ');
-  return `Which permission mode to run in. Omitted never escalates. ${modes}`;
-}
-
-/**
- * The mode used when `start_session` omits `permissionMode`. It must never
- * escalate: prefer PERMISSION_MODE only when it is a non-bypass mode the MCP
- * list allows, then `default` when listed, then the first listed non-bypass
- * mode. Bypass is chosen only when it is the sole listed mode.
- */
-function fallbackPermissionMode(
-  permissionMode: PermissionMode,
-  allowed: readonly PermissionMode[],
-): PermissionMode {
-  if (permissionMode !== 'bypassPermissions' && allowed.includes(permissionMode)) {
-    return permissionMode;
-  }
-  if (allowed.includes('default')) return 'default';
-  return allowed.find((mode) => mode !== 'bypassPermissions') ?? 'bypassPermissions';
+  return `Which permission mode to run in. Omit to use the runner default. Explicit choices are limited to this list. ${modes}`;
 }
 
 /**
@@ -281,25 +268,21 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
       outputSchema: z.object({ session: sessionViewSchema }),
       annotations: { destructiveHint: true, openWorldHint: true },
     },
-    async ({ task, project }, ctx) =>
-      runTool(async () => {
-        if (allowed.length === 0) {
-          throw validationError({ permissionMode: 'MCP permission modes are empty.' });
-        }
-        const defaults = await service.sessionDefaults();
-        // Never escalate: a stored bypass default is mapped through the same
-        // non-bypass fallback as an omitted permissionMode always was.
-        const mode = fallbackPermissionMode(defaults.permissionMode, allowed);
-        const session = await service.createSession(
-          { prompt: task, project, permissionMode: mode },
-          'mcp',
-          clientName(ctx),
-        );
+    async ({ task, project }, ctx) => {
+      // Read the client name before any await: it identifies who started the
+      // session in source.client (same as the original single start tool).
+      const client = clientName(ctx);
+      return runTool(async () => {
+        // The service applies the configured default permission mode as-is;
+        // MCP_PERMISSION_MODES only limits an explicit choice, which this tool
+        // does not take.
+        const session = await service.createSession({ prompt: task, project }, 'mcp', client);
         return {
           text: `Started session ${session.id} in ${session.project === '.' ? 'the whole workspace' : session.project}. ${followUp(config).after}`,
           structured: { session },
         };
-      }),
+      });
+    },
   );
 
   server.registerTool(
@@ -325,33 +308,34 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
       outputSchema: z.object({ session: sessionViewSchema }),
       annotations: { destructiveHint: true, openWorldHint: true },
     },
-    async ({ task, project, harness, permissionMode, model }, ctx) =>
-      runTool(async () => {
-        if (allowed.length === 0) {
-          throw validationError({ permissionMode: 'MCP permission modes are empty.' });
+    async ({ task, project, harness, permissionMode, model }, ctx) => {
+      const client = clientName(ctx);
+      return runTool(async () => {
+        // MCP_PERMISSION_MODES restricts only an explicit choice; an omitted
+        // permissionMode uses the configured default as-is in the service.
+        if (permissionMode && !allowed.includes(permissionMode as PermissionMode)) {
+          throw validationError({
+            permissionMode: `Not allowed over MCP. Use one of: ${allowed.join(', ') || 'no explicit modes'}.`,
+          });
         }
-        // Resolving the defaults for the selected harness keeps a stored mode
-        // of another harness from leaking in.
         const defaults = await service.sessionDefaults(harness);
-        const mode =
-          (permissionMode as PermissionMode | undefined) ??
-          fallbackPermissionMode(defaults.permissionMode, allowed);
         const session = await service.createSession(
           {
             prompt: task,
             project,
             harness: defaults.harness,
-            permissionMode: mode,
+            ...(permissionMode ? { permissionMode: permissionMode as PermissionMode } : {}),
             ...(model ? { model } : {}),
           },
           'mcp',
-          clientName(ctx),
+          client,
         );
         return {
           text: `Started session ${session.id} in ${session.project === '.' ? 'the whole workspace' : session.project}. ${followUp(config).after}`,
           structured: { session },
         };
-      }),
+      });
+    },
   );
 
   server.registerTool(

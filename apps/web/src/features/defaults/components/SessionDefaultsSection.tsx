@@ -177,7 +177,7 @@ export function SessionDefaultsSection() {
               Save defaults
             </Button>
             <p className="text-xs text-muted-foreground">
-              MCP never uses a bypass default: it falls back to an allowed non-bypass mode.
+              Applies to every session, including MCP; MCP_PERMISSION_MODES only limits an explicit request.
             </p>
           </div>
         </div>

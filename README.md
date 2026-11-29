@@ -223,9 +223,9 @@ Every tool returns one to three short plain sentences that can be read aloud, in
 
 **Always use `start_session`.** It takes only the task and folder, so a model cannot pick the wrong harness, model or permission mode. Use `start_session_advanced` only when the user explicitly asked for a specific harness, model or permission mode; never choose those on your own initiative. Pass `project` only when the user names a folder; omitting it — or sending `default`, `.` or an empty value — uses the runner's default project folder (then `WORKSPACE_ROOT`). Both tools resolve omitted settings from the runner's [default session settings](#the-api).
 
-**Not exposed over MCP:** `delete_session` (a voice command must not erase history), and any tool that changes the start defaults. `bypassPermissions` is exposed over MCP only when the deployment opts in: it must be listed in `MCP_PERMISSION_MODES` **and** `ALLOW_BYPASS_PERMISSIONS=true`. Listed without the flag, it is dropped at startup (with one warning). `MCP_PERMISSION_MODES` (default `default,plan,acceptEdits`) lists what `start_session_advanced` accepts, and its `permissionMode` parameter is an enum of exactly those modes.
+**Not exposed over MCP:** `delete_session` (a voice command must not erase history), and any tool that changes the start defaults. An **explicit** `bypassPermissions` over MCP requires both `ALLOW_BYPASS_PERMISSIONS=true` and `bypassPermissions` listed in `MCP_PERMISSION_MODES`; listed without the flag, it is dropped at startup (with one warning). `MCP_PERMISSION_MODES` (default `default,plan,acceptEdits`) limits what an explicit `permissionMode` on `start_session_advanced` may name. It does **not** filter the configured default: that is the operator's own setting and applies to every session, including MCP.
 
-A start call that **omits** `permissionMode` never escalates: it uses the stored default when that mode is allowed over MCP and is not `bypassPermissions`, otherwise `PERMISSION_MODE` when allowed, otherwise `default` when listed, otherwise the first listed non-bypass mode (bypass only when it is the sole mode). A stored `bypassPermissions` default is therefore ignored over MCP; bypass must be requested explicitly.
+A start call that **omits** `permissionMode` (all of `start_session`, and `start_session_advanced` without one) uses the configured default as-is — the stored default from Settings, otherwise `PERMISSION_MODE` — whether or not `MCP_PERMISSION_MODES` lists it. The only start-time check is that the selected harness supports it; a stale/unsupported default fails with a clear error instead of being silently changed.
 
 **The `dontAsk` trap:** in the Claude Agent SDK, `dontAsk` means "never prompt, and deny every tool that is not pre-approved". A `dontAsk` session can read and plan but effectively cannot edit files or run commands, so it is not for building things. For a task that must change something, use `acceptEdits` (commands still ask) or the opt-in `bypassPermissions`.
 
@@ -330,7 +330,7 @@ A `401` sends you back to Connect. A non-JSON answer (for example an SSO login p
 | `DEFAULT_MODEL`, `MAX_TURNS`, `MAX_BUDGET_USD` | unset | fallback per-session defaults (the saved harness default model wins for `DEFAULT_MODEL`) |
 | `SYSTEM_PROMPT_APPEND` | voice-friendly text | appended to Claude Code's system prompt |
 | `WEBHOOK_URL`, `WEBHOOK_TOKEN` | unset | see [Webhook](#webhook) |
-| `MCP_PERMISSION_MODES` | `default,plan,acceptEdits` | modes `start_session` accepts; `bypassPermissions` counts only when `ALLOW_BYPASS_PERMISSIONS=true`, otherwise it is dropped at startup with a warning |
+| `MCP_PERMISSION_MODES` | `default,plan,acceptEdits` | modes an **explicit** `permissionMode` on `start_session_advanced` may name; `bypassPermissions` counts only when `ALLOW_BYPASS_PERMISSIONS=true`, otherwise it is dropped at startup with a warning. The configured default is not filtered by this list |
 | `MCP_ALLOWED_ORIGINS` | empty | comma-separated browser origins allowed to call `/mcp` |
 | `ENABLED_HARNESSES` | `claude,opencode` | which agent harnesses are offered (`claude`, `opencode`) |
 | `DEFAULT_HARNESS` | `claude` | fallback harness when a caller omits one and no default is saved |
@@ -361,7 +361,7 @@ Claude Code reads its own settings, `CLAUDE.md`, skills and MCP servers from the
 - Whoever holds `API_TOKEN` can make Claude do anything Claude can do. **The Docker socket is root on the host.** Keep the port on your LAN or behind an authenticating proxy, never publish it without one.
 - The API token and webhook token are removed from Claude's environment (`childEnv`).
 - The web app has a strict CSP; Claude's Markdown is rendered without raw HTML (`react-markdown` + `remark-gfm`, no `rehype-raw`, no `dangerouslySetInnerHTML`).
-- MCP has an origin allowlist, never offers deletion, and offers `bypassPermissions` only when `ALLOW_BYPASS_PERMISSIONS=true` and `MCP_PERMISSION_MODES` lists it.
+- MCP has an origin allowlist and never offers deletion. It can only request a `bypassPermissions` mode **explicitly** when `ALLOW_BYPASS_PERMISSIONS=true` and `MCP_PERMISSION_MODES` lists it; the configured default permission mode is the operator's setting and applies to all sessions.
 - Project paths never escape `WORKSPACE_ROOT` (realpath check).
 - Behind SSO on a public address, two logins apply: SSO first, then the runner's token. `/mcp` is not meant for the public address.
 - `.env` and `home/` hold credentials. Both are gitignored and dockerignored.

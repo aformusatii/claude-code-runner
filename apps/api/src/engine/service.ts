@@ -160,10 +160,17 @@ export function createService({
         const detail = offeredModelDetail(harness, model);
         throw validationError({ model: detail }, detail);
       }
-      // An omitted mode uses the runner's stored default. Explicit values are
-      // still validated by the manager against the harness capabilities.
-      const permissionMode =
-        input.permissionMode ?? effectivePermissionMode(harness, store.getSetting(defaultPermissionModeKey));
+      // The configured default applies as-is to every caller that omitted a
+      // mode. The only start-time check is harness support: a stale default is
+      // an operator error, not something to silently downgrade.
+      const explicitMode = input.permissionMode;
+      const permissionMode = explicitMode ?? configuredPermissionMode();
+      if (!harness.permissionModes.includes(permissionMode)) {
+        const detail = explicitMode
+          ? `The "${harness.id}" harness does not support permissionMode "${permissionMode}". It supports: ${harness.permissionModes.join(', ')}.`
+          : `The runner default permissionMode "${permissionMode}" is not supported by harness "${harness.id}". It supports: ${harness.permissionModes.join(', ')}. Set another default in Settings.`;
+        throw validationError({ permissionMode: detail }, detail);
+      }
 
       // An omitted project uses the stored default; nothing stored keeps the
       // historical "whole workspace" fallback. A bad stored folder gets a
@@ -204,7 +211,7 @@ export function createService({
         harness: entry.id,
         model: entry.defaultModel,
         project: store.getSetting(defaultProjectKey)?.trim() || null,
-        permissionMode: effectivePermissionMode(entry, store.getSetting(defaultPermissionModeKey)),
+        permissionMode: configuredPermissionMode(),
       };
     },
 
@@ -616,19 +623,18 @@ export function createService({
   }
 
   /**
-   * The mode a call without an explicit one uses: the stored default when the
-   * harness supports it (and bypass is allowed), then PERMISSION_MODE, then the
-   * harness's first non-bypass mode. Never escalates to bypass on its own.
+   * The operator's configured default permission mode (Settings, then
+   * PERMISSION_MODE). It is applied as-is to every session whose caller omits a
+   * mode, including over MCP: MCP_PERMISSION_MODES only limits an explicit
+   * choice. Harness support is checked when a session starts; this never
+   * silently downgrades a configured value.
    */
-  function effectivePermissionMode(entry: LoadedHarness, storedMode: string | undefined): PermissionMode {
-    const usable = (mode: string | undefined): mode is PermissionMode =>
-      Boolean(mode) &&
-      (PERMISSION_MODES as readonly string[]).includes(mode as string) &&
-      entry.permissionModes.includes(mode as PermissionMode) &&
-      (mode !== 'bypassPermissions' || config.allowBypassPermissions);
-    if (usable(storedMode)) return storedMode;
-    if (usable(config.permissionMode)) return config.permissionMode;
-    return entry.permissionModes.find((mode) => mode !== 'bypassPermissions') ?? 'default';
+  function configuredPermissionMode(): PermissionMode {
+    const stored = store.getSetting(defaultPermissionModeKey)?.trim();
+    if (stored && (PERMISSION_MODES as readonly string[]).includes(stored)) {
+      return stored as PermissionMode;
+    }
+    return config.permissionMode;
   }
 
   async function resolveHarness(id?: string): Promise<LoadedHarness> {

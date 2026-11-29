@@ -234,6 +234,22 @@ describe('GET/PUT /api/session-defaults', () => {
     ).toContain('ALLOW_BYPASS_PERMISSIONS');
   });
 
+  it('applies a stored bypass default to REST sessions even though it is not an MCP choice', async () => {
+    const { request } = await app(async () => 'ok', { allowBypassPermissions: true });
+    const put = await request('PUT', '/api/session-defaults', {
+      harness: 'claude',
+      permissionMode: 'bypassPermissions',
+      model: null,
+      project: null,
+    });
+    assert.equal(put.status, 200);
+    const created = await request('POST', '/api/sessions', { prompt: 'x' });
+    assert.equal(created.status, 201);
+    expect((created.body as { options: { permissionMode: string } }).options.permissionMode).toBe(
+      'bypassPermissions',
+    );
+  });
+
   it('rejects a mode the selected harness does not support', async () => {
     const config = testConfig({ defaultHarness: 'limited', enabledHarnesses: ['limited'] });
     const connection = openDatabase(':memory:');
@@ -258,6 +274,13 @@ describe('GET/PUT /api/session-defaults', () => {
         project: null,
       }),
     ).rejects.toThrow(/Unknown harness "missing"/);
+
+    // A stored default that the harness cannot run is an operator error: the
+    // start fails clearly instead of silently changing the mode.
+    store.setSetting('defaults:permissionMode', 'acceptEdits');
+    await expect(service.createSession({ prompt: 'x' }, 'api')).rejects.toThrow(
+      /runner default permissionMode "acceptEdits" is not supported by harness "limited"/,
+    );
     connection.sqlite.close();
   });
 });

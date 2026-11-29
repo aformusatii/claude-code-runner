@@ -14,7 +14,7 @@ export function instructions(config: Config, catalog: HarnessCatalog): string {
     : "Nobody is notified when a session ends: don't poll; use get_session when asked.";
   return [
     'Runs agents in project folders.',
-    'Prefer start_session; use start_session_advanced only when the user explicitly names a harness, model or permission mode.',
+    'Prefer start_session; use start_session_advanced only when the user explicitly names a harness, model or permission mode; otherwise the runner defaults apply.',
     'Pass project only when the user names a folder; otherwise omit it.',
     followUp,
     harnesses,

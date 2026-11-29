@@ -81,10 +81,14 @@ e2e/                      Playwright specs + the fake-Claude production entry
 - **The token is never accepted in a URL.** Bearer header only, including SSE
   (the web app uses `fetch`, not `EventSource`).
 - **The service worker never touches `/api` or `/mcp`.** Shell only.
-- **MCP never offers delete or bypass permissions.** `start_session` uses the
-  runner defaults and never escalates; only `start_session_advanced` takes an
-  explicit harness/model/mode, and no MCP tool changes the defaults. An omitted
-  `project` uses the stored default project folder (or `WORKSPACE_ROOT`).
+- **MCP can only explicitly request modes in `MCP_PERMISSION_MODES`.** The
+  configured default permission mode (Settings, then `PERMISSION_MODE`) applies
+  as-is to every session whose caller omits one — REST, web and both MCP start
+  tools — even if it is `bypassPermissions` and not in the MCP list. The only
+  start-time check is harness support (otherwise a clear error). Only
+  `start_session_advanced` takes an explicit mode, and no MCP tool changes the
+  defaults. An omitted `project` uses the stored default project folder (or
+  `WORKSPACE_ROOT`).
 - **MCP never offers credential management.** No MCP tool reads or writes a
   provider/API key; keys are set only through the REST API and forwarded
   straight to the harness's own auth store.
