@@ -21,11 +21,6 @@ const DEFAULT_SYSTEM_PROMPT_APPEND = [
   'no markdown, no code, no long paths.',
 ].join(' ');
 
-const boolFromEnv = z
-  .string()
-  .optional()
-  .transform((value) => value === 'true' || value === '1');
-
 const optionalPositiveInt = z.preprocess(
   (value) => (value === '' || value === undefined ? undefined : value),
   z.coerce.number().int().positive().optional(),
@@ -35,27 +30,6 @@ const optionalPositiveNumber = z.preprocess(
   (value) => (value === '' || value === undefined ? undefined : value),
   z.coerce.number().positive().optional(),
 );
-
-const modesFromEnv = z
-  .string()
-  .default('default,plan,acceptEdits')
-  .transform((value, ctx) => {
-    const modes = value
-      .split(',')
-      .map((mode) => mode.trim())
-      .filter(Boolean);
-    for (const mode of modes) {
-      if (!(PERMISSION_MODES as readonly string[]).includes(mode)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: `MCP_PERMISSION_MODES contains "${mode}", which is not a permission mode`,
-        });
-      }
-    }
-    // Bypass stays in the list for now; loadConfig drops it unless the
-    // deployment opts in, so it can log a single, clear startup warning.
-    return modes as PermissionMode[];
-  });
 
 const originsFromEnv = z
   .string()
@@ -100,7 +74,6 @@ const envSchema = z.object({
   MAX_ACTIVE_SESSIONS: z.coerce.number().int().min(1).default(3),
   PROMPT_TIMEOUT_MINUTES: z.coerce.number().int().min(1).default(120),
   PERMISSION_MODE: z.enum(PERMISSION_MODES).default('default'),
-  ALLOW_BYPASS_PERMISSIONS: boolFromEnv,
   DEFAULT_MODEL: z.string().optional(),
   MAX_TURNS: optionalPositiveInt,
   MAX_BUDGET_USD: optionalPositiveNumber,
@@ -111,7 +84,6 @@ const envSchema = z.object({
   OPENCODE_PATH: z.string().optional(),
   DEFAULT_HARNESS: z.string().default('claude'),
   ENABLED_HARNESSES: harnessesFromEnv,
-  MCP_PERMISSION_MODES: modesFromEnv,
   MCP_ALLOWED_ORIGINS: originsFromEnv,
 });
 
@@ -126,7 +98,6 @@ export type Config = {
   maxActiveSessions: number;
   promptTimeoutMs: number;
   permissionMode: PermissionMode;
-  allowBypassPermissions: boolean;
   model: string | undefined;
   maxTurns: number | undefined;
   maxBudgetUsd: number | undefined;
@@ -137,7 +108,6 @@ export type Config = {
   opencodePath: string | undefined;
   defaultHarness: string;
   enabledHarnesses: string[];
-  mcpPermissionModes: PermissionMode[];
   mcpAllowedOrigins: string[];
 };
 
@@ -152,11 +122,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const value = parsed.data;
 
-  if (value.PERMISSION_MODE === 'bypassPermissions' && !value.ALLOW_BYPASS_PERMISSIONS) {
-    throw new Error(
-      'Invalid configuration:\n- PERMISSION_MODE=bypassPermissions needs ALLOW_BYPASS_PERMISSIONS=true',
-    );
-  }
   if (value.WEBHOOK_URL && !/^https?:\/\//.test(value.WEBHOOK_URL)) {
     throw new Error('Invalid configuration:\n- WEBHOOK_URL must be an http(s) URL');
   }
@@ -166,17 +131,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!value.ENABLED_HARNESSES.includes(value.DEFAULT_HARNESS)) {
     throw new Error(
       `Invalid configuration:\n- DEFAULT_HARNESS=${value.DEFAULT_HARNESS} is not in ENABLED_HARNESSES (${value.ENABLED_HARNESSES.join(', ')})`,
-    );
-  }
-
-  // Bypass over MCP is opt-in: it must be listed AND ALLOW_BYPASS_PERMISSIONS
-  // must be true. Listed without the flag, drop it (so it cannot be requested
-  // over MCP) and say so once at startup.
-  let mcpPermissionModes = value.MCP_PERMISSION_MODES;
-  if (mcpPermissionModes.includes('bypassPermissions') && !value.ALLOW_BYPASS_PERMISSIONS) {
-    mcpPermissionModes = mcpPermissionModes.filter((mode) => mode !== 'bypassPermissions');
-    console.warn(
-      'MCP_PERMISSION_MODES lists bypassPermissions but ALLOW_BYPASS_PERMISSIONS is not true; bypassPermissions was dropped from the MCP modes.',
     );
   }
 
@@ -194,7 +148,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxActiveSessions: value.MAX_ACTIVE_SESSIONS,
     promptTimeoutMs: value.PROMPT_TIMEOUT_MINUTES * 60_000,
     permissionMode: value.PERMISSION_MODE,
-    allowBypassPermissions: value.ALLOW_BYPASS_PERMISSIONS,
     model: value.DEFAULT_MODEL?.trim() || undefined,
     maxTurns: value.MAX_TURNS,
     maxBudgetUsd: value.MAX_BUDGET_USD,
@@ -205,7 +158,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     opencodePath: value.OPENCODE_PATH?.trim() || undefined,
     defaultHarness: value.DEFAULT_HARNESS,
     enabledHarnesses: value.ENABLED_HARNESSES,
-    mcpPermissionModes,
     mcpAllowedOrigins: value.MCP_ALLOWED_ORIGINS,
   };
 }

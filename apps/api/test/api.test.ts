@@ -112,7 +112,6 @@ describe('a session', () => {
       [{ prompt: 'x', project: 'escape' }, 400, 'VALIDATION_ERROR'],
       [{ prompt: 'x', project: 'nope' }, 404, 'NOT_FOUND'],
       [{ prompt: 'x', permissionMode: 'yolo' }, 400, 'VALIDATION_ERROR'],
-      [{ prompt: 'x', permissionMode: 'bypassPermissions' }, 400, 'VALIDATION_ERROR'],
       [{ prompt: 'x', maxTurns: 1.5 }, 400, 'VALIDATION_ERROR'],
     ];
     for (const [body, status, code] of cases) {
@@ -127,7 +126,7 @@ describe('a session', () => {
 
 describe('permission modes', () => {
   it('a bypass session blocks questions and tells Claude to decide', async () => {
-    const { request, fake } = await app(async () => 'ok', { allowBypassPermissions: true });
+    const { request, fake } = await app(async () => 'ok');
     const created = await request('POST', '/api/sessions', {
       prompt: 'x',
       permissionMode: 'bypassPermissions',
@@ -447,18 +446,19 @@ describe('persistence', () => {
     connection.sqlite.close();
   });
 
-  it('health reports the permission modes the server allows', async () => {
-    const normal = await app(async () => 'ok');
-    const normalHealth = (await normal.request('GET', '/api/health', undefined, null)).body as {
+  it('health reports every permission mode', async () => {
+    const { request } = await app(async () => 'ok');
+    const health = (await request('GET', '/api/health', undefined, null)).body as {
       permissionModes: string[];
     };
-    assert.ok(!normalHealth.permissionModes.includes('bypassPermissions'));
-
-    const allowed = await app(async () => 'ok', { allowBypassPermissions: true });
-    const allowedHealth = (await allowed.request('GET', '/api/health', undefined, null)).body as {
-      permissionModes: string[];
-    };
-    assert.ok(allowedHealth.permissionModes.includes('bypassPermissions'));
+    assert.deepEqual(health.permissionModes, [
+      'default',
+      'acceptEdits',
+      'plan',
+      'auto',
+      'dontAsk',
+      'bypassPermissions',
+    ]);
   });
 });
 

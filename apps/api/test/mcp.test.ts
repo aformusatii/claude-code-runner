@@ -91,12 +91,16 @@ describe('MCP endpoint', () => {
       'list_sessions',
       'send_message',
       'start_session',
+      'start_session_advanced',
       'stop_session',
     ]);
     expect(names).not.toContain('delete_session');
     const start = tools.find((tool) => tool.name === 'start_session');
     expect(start?.annotations?.destructiveHint).toBe(true);
     expect(start?.annotations?.openWorldHint).toBe(true);
+    const advanced = tools.find((tool) => tool.name === 'start_session_advanced');
+    expect(advanced?.annotations?.destructiveHint).toBe(true);
+    expect(advanced?.annotations?.openWorldHint).toBe(true);
     expect(tools.find((tool) => tool.name === 'list_projects')?.annotations?.readOnlyHint).toBe(true);
     expect(tools.find((tool) => tool.name === 'stop_session')?.annotations?.idempotentHint).toBe(true);
   });
@@ -207,17 +211,150 @@ describe('MCP endpoint', () => {
     expect(idle.lastResult?.text).toContain('servarr');
   });
 
-  it('lists the allowed permission modes in the start_session input schema', async () => {
+  it('accepts every permission mode in the advanced start input schema', async () => {
     const { tools } = await harness.client.listTools();
-    const start = tools.find((tool) => tool.name === 'start_session')!;
+    const start = tools.find((tool) => tool.name === 'start_session_advanced')!;
     const permissionMode = (
       start.inputSchema as { properties: { permissionMode: { enum?: string[]; description?: string } } }
     ).properties.permissionMode;
-    expect(permissionMode.enum).toEqual(['default', 'plan', 'acceptEdits']);
+    expect(permissionMode.enum).toEqual([
+      'default',
+      'acceptEdits',
+      'plan',
+      'auto',
+      'dontAsk',
+      'bypassPermissions',
+    ]);
     expect(permissionMode.description).toContain('default:');
     expect(permissionMode.description).toContain('acceptEdits:');
-    expect(permissionMode.description).toContain('plan:');
-    expect(permissionMode.description).not.toContain('bypassPermissions');
+    expect(permissionMode.description).toContain('bypassPermissions:');
+  });
+
+  it('offers a simple preferred tool and a full advanced tool', async () => {
+    const { tools } = await harness.client.listTools();
+    const simple = tools.find((tool) => tool.name === 'start_session')!;
+    const advanced = tools.find((tool) => tool.name === 'start_session_advanced')!;
+    expect(
+      Object.keys((simple.inputSchema as { properties: Record<string, unknown> }).properties).sort(),
+    ).toEqual(['project', 'task']);
+    expect((simple.inputSchema as { required?: string[] }).required).toEqual(['task']);
+    expect(simple.description).toMatch(/preferred/i);
+    const advancedSchema = advanced.inputSchema as {
+      properties: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(advancedSchema.properties).toHaveProperty('harness');
+    expect(advancedSchema.properties).toHaveProperty('project');
+    expect(advancedSchema.required).toEqual(['task']);
+
+    const instructions = harness.client.getInstructions() ?? '';
+    expect(instructions).toContain('start_session_advanced');
+    expect(instructions).toMatch(/only when the user explicitly names/i);
+  });
+
+  it('uses the runner defaults for the simple start and lets advanced override them', async () => {
+    await harness.runner.service.setSessionDefaults({
+      harness: 'claude',
+      permissionMode: 'plan',
+      model: 'opus',
+      project: 'homelab',
+    });
+
+    // No project argument: the stored default folder is used.
+    const simple = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'say hi' },
+    });
+    expect(simple.isError).toBeFalsy();
+    const fromDefaults = (simple.structuredContent as { session: { project: string; options: unknown } })
+      .session;
+    expect(fromDefaults.project).toBe('homelab');
+    expect(fromDefaults.options).toEqual({ permissionMode: 'plan', model: 'opus' });
+
+    const advanced = await harness.client.callTool({
+      name: 'start_session_advanced',
+      arguments: {
+        task: 'say hi again',
+        project: 'homelab',
+        permissionMode: 'acceptEdits',
+        model: 'haiku',
+      },
+    });
+    expect(advanced.isError).toBeFalsy();
+    expect((advanced.structuredContent as { session: { options: unknown } }).session.options).toEqual({
+      permissionMode: 'acceptEdits',
+      model: 'haiku',
+    });
+    expect(
+      (advanced.structuredContent as { session: { source: { client?: string } } }).session.source.client,
+    ).toBe('test-client');
+
+    // Omitted advanced parameters still fall back to the stored defaults.
+    const fallback = await harness.client.callTool({
+      name: 'start_session_advanced',
+      arguments: { task: 'say hi once more', project: 'homelab' },
+    });
+    expect(fallback.isError).toBeFalsy();
+    expect((fallback.structuredContent as { session: { options: unknown } }).session.options).toEqual({
+      permissionMode: 'plan',
+      model: 'opus',
+    });
+  });
+
+  it('treats default-like project values as the configured default folder over MCP', async () => {
+    await harness.close();
+    await startMcp(defaultScript, { maxActiveSessions: 20 });
+    await harness.runner.service.setSessionDefaults({
+      harness: 'claude',
+      permissionMode: 'default',
+      model: null,
+      project: 'homelab',
+    });
+
+    for (const project of ['default', 'DEFAULT', ' Default ', ' ', '', '.']) {
+      const started = await harness.client.callTool({
+        name: 'start_session',
+        arguments: { task: 'say hi', project },
+      });
+      expect(started.isError, JSON.stringify(project)).toBeFalsy();
+      expect(
+        (started.structuredContent as { session: { project: string } }).session.project,
+        JSON.stringify(project),
+      ).toBe('homelab');
+    }
+
+    const real = await harness.client.callTool({
+      name: 'start_session',
+      arguments: { task: 'say hi', project: 'EchoDotClientV1' },
+    });
+    expect(real.isError).toBeFalsy();
+    expect((real.structuredContent as { session: { project: string } }).session.project).toBe(
+      'EchoDotClientV1',
+    );
+  });
+
+  it('uses the stored bypass default and records the client on both tools', async () => {
+    await harness.close();
+    await startMcp(defaultScript);
+    await harness.runner.service.setSessionDefaults({
+      harness: 'claude',
+      permissionMode: 'bypassPermissions',
+      model: null,
+      project: 'homelab',
+    });
+
+    for (const name of ['start_session', 'start_session_advanced'] as const) {
+      const started = await harness.client.callTool({ name, arguments: { task: 'say hi' } });
+      expect(started.isError, name).toBeFalsy();
+      const session = (
+        started.structuredContent as {
+          session: { options: { permissionMode: string }; source: { kind: string; client?: string } };
+        }
+      ).session;
+      expect(session.options.permissionMode, name).toBe('bypassPermissions');
+      expect(session.source.kind).toBe('mcp');
+      expect(session.source.client, name).toBe('test-client');
+    }
   });
 
   it('promises a notification only when a webhook is configured', async () => {
@@ -237,7 +374,7 @@ describe('MCP endpoint', () => {
 
   it('describes the model from the live catalog, without invented examples', async () => {
     const { tools } = await harness.client.listTools();
-    const start = tools.find((tool) => tool.name === 'start_session')!;
+    const start = tools.find((tool) => tool.name === 'start_session_advanced')!;
     const model = (start.inputSchema as { properties: { model: { type?: string; description?: string } } })
       .properties.model;
     expect(model.type).toBe('string');
@@ -246,32 +383,12 @@ describe('MCP endpoint', () => {
     expect(model.description).not.toContain('deepseek/deepseek-chat');
   });
 
-  it('refuses bypassPermissions when the deployment has not opted in', async () => {
+  it('accepts an explicit bypassPermissions over MCP', async () => {
     await harness.close();
-    // REST may allow bypass, but MCP only does when it is listed AND opted in.
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'bypassPermissions',
-    });
-
-    const refused = await harness.client.callTool({
-      name: 'start_session',
-      arguments: { task: 'do everything', project: 'homelab', permissionMode: 'bypassPermissions' },
-    });
-    expect(refused.isError).toBe(true);
-    expect((refused.content as { text: string }[])[0]!.text).toContain('Not allowed over MCP');
-  });
-
-  it('starts a bypassPermissions session over MCP only when opted in', async () => {
-    await harness.close();
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'default',
-      mcpPermissionModes: ['default', 'bypassPermissions'],
-    });
+    await startMcp(defaultScript, { permissionMode: 'default' });
 
     const started = await harness.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: { task: 'do everything', project: 'homelab', permissionMode: 'bypassPermissions' },
     });
     expect(started.isError).toBeFalsy();
@@ -280,22 +397,18 @@ describe('MCP endpoint', () => {
     expect(session.options.permissionMode).toBe('bypassPermissions');
   });
 
-  it('never escalates to bypass when permissionMode is omitted', async () => {
+  it('applies the PERMISSION_MODE bypass default', async () => {
     await harness.close();
-    await startMcp(defaultScript, {
-      allowBypassPermissions: true,
-      permissionMode: 'bypassPermissions',
-      mcpPermissionModes: ['default', 'bypassPermissions'],
-    });
+    await startMcp(defaultScript, { permissionMode: 'bypassPermissions' });
 
     const started = await harness.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: { task: 'do something', project: 'homelab' },
     });
     expect(started.isError).toBeFalsy();
     const session = (started.structuredContent as { session: { options: { permissionMode: string } } })
       .session;
-    expect(session.options.permissionMode).toBe('default');
+    expect(session.options.permissionMode).toBe('bypassPermissions');
   });
 
   it('returns readable errors for unknown sessions and projects', async () => {
@@ -349,13 +462,13 @@ describe('MCP endpoint', () => {
     );
   });
 
-  it('lists the harnesses and accepts an explicit harness on start_session', async () => {
+  it('lists the harnesses and accepts an explicit harness on start_session_advanced', async () => {
     const listed = await harness.client.callTool({ name: 'list_harnesses', arguments: {} });
     expect(listed.isError).toBeFalsy();
     expect((listed.content as { text: string }[])[0]!.text).toContain('Claude');
 
     const started = await harness.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: { task: 'say hi', project: 'homelab', harness: 'claude' },
     });
     expect(started.isError).toBeFalsy();
@@ -364,7 +477,7 @@ describe('MCP endpoint', () => {
 
   it('refuses a harness that is not enabled', async () => {
     const refused = await harness.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: { task: 'say hi', project: 'homelab', harness: 'opencode' },
     });
     expect(refused.isError).toBe(true);

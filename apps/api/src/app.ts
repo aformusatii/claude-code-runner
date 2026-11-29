@@ -10,6 +10,7 @@ import { createHarnessRoutes } from './features/harnesses/harnesses.routes.ts';
 import { createHealthRoutes } from './features/health/health.routes.ts';
 import { createProjectRoutes } from './features/projects/projects.routes.ts';
 import { createPromptRoutes } from './features/prompts/prompts.routes.ts';
+import { createSessionDefaultRoutes } from './features/session-defaults/session-defaults.routes.ts';
 import { createSessionRoutes } from './features/sessions/sessions.routes.ts';
 import { createStreamRoutes } from './features/stream/stream.routes.ts';
 import type { StreamHub } from './features/stream/stream-hub.ts';
@@ -53,6 +54,14 @@ const OVERVIEW = {
     ['GET /api/harnesses', 'The available agent harnesses and their capabilities.'],
     ['GET /api/harnesses/:id/models', 'The models a harness accepts.'],
     ['GET /api/harnesses/:id/mcp-models', 'The models offered over MCP, or null for automatic.'],
+    [
+      'GET /api/session-defaults',
+      'The harness, model and permission mode new sessions use when a request omits them.',
+    ],
+    [
+      'PUT /api/session-defaults',
+      '{"harness": "...", "model": string|null, "permissionMode": "..."} → the effective defaults',
+    ],
     ['GET /api/mcp/instructions', 'The text MCP clients receive at initialize.'],
     [
       'GET /api/sessions/:id',
@@ -169,6 +178,7 @@ export function createApp({
   app.route('/api/health', createHealthRoutes(service));
   app.route('/api/harnesses', createHarnessRoutes(service));
   app.route('/api/projects', createProjectRoutes(service));
+  app.route('/api/session-defaults', createSessionDefaultRoutes(service));
   app.route('/api/sessions', createSessionRoutes(service));
   app.route('/api/prompts', createPromptRoutes(service));
   app.route('/api/stream', createStreamRoutes(hub));

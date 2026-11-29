@@ -84,12 +84,8 @@ describe('prompt helpers', () => {
 });
 
 describe('configuration', () => {
-  it('refuses to start without a real API token or with an unsafe mode', () => {
+  it('refuses to start without a real API token', () => {
     assert.throws(() => loadConfig({}), /API_TOKEN is required/);
-    assert.throws(
-      () => loadConfig({ API_TOKEN: 'x'.repeat(20), PERMISSION_MODE: 'bypassPermissions' }),
-      /ALLOW_BYPASS_PERMISSIONS/,
-    );
     const config = loadConfig({
       API_TOKEN: 'x'.repeat(20),
       PROMPT_TIMEOUT_MINUTES: '5',
@@ -99,24 +95,12 @@ describe('configuration', () => {
     assert.equal(config.maxBudgetUsd, 2.5);
   });
 
-  it('drops bypass from MCP modes unless opted in, and validates the mode list', () => {
-    const dropped = loadConfig({
+  it('accepts any permission mode as the configured default', () => {
+    const config = loadConfig({
       API_TOKEN: 'x'.repeat(20),
-      MCP_PERMISSION_MODES: 'default,bypassPermissions,plan',
+      PERMISSION_MODE: 'bypassPermissions',
     });
-    assert.deepEqual(dropped.mcpPermissionModes, ['default', 'plan']);
-
-    const kept = loadConfig({
-      API_TOKEN: 'x'.repeat(20),
-      ALLOW_BYPASS_PERMISSIONS: 'true',
-      MCP_PERMISSION_MODES: 'default,bypassPermissions,plan',
-    });
-    assert.deepEqual(kept.mcpPermissionModes, ['default', 'bypassPermissions', 'plan']);
-
-    assert.throws(
-      () => loadConfig({ API_TOKEN: 'x'.repeat(20), MCP_PERMISSION_MODES: 'default,nope' }),
-      /MCP_PERMISSION_MODES/,
-    );
+    assert.equal(config.permissionMode, 'bypassPermissions');
   });
 
   it('validates the harness list and default', () => {

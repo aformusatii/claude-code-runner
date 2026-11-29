@@ -31,13 +31,22 @@ test('a Claude session shows the Claude badge', async ({ page }) => {
   await expect(page.getByTestId('harness-badge')).toHaveText('Claude');
 });
 
-test('settings stores an OpenCode provider key without echoing it', async ({ page }) => {
+test('settings shows the default session settings and stores an OpenCode provider key without echoing it', async ({
+  page,
+}) => {
   await connect(page);
   await page.goto('/settings');
 
+  // The runner defaults are editable here: harness, model and permission mode.
+  await expect(page.getByRole('heading', { name: 'Default session settings' })).toBeVisible();
+  await expect(page.getByLabel('Default harness')).toBeVisible();
+  await expect(page.getByLabel('Default project folder')).toBeVisible();
+  await expect(page.getByLabel('Default model')).toBeVisible();
+  await expect(page.getByLabel('Default permission mode')).toBeVisible();
+
   // The key form shows the provider and a write-only key field.
   await page.getByPlaceholder('sk-…').fill('sk-e2e-dummy-key');
-  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
 
   await expect(page.getByText('Configured')).toBeVisible();
   // The key is never shown back.

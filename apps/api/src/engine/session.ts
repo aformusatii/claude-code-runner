@@ -386,12 +386,6 @@ export class SessionManager {
   async create(input: CreateSession): Promise<Session> {
     this.ensureCapacity();
     const permissionMode = input.permissionMode ?? this.config.permissionMode;
-    if (permissionMode === 'bypassPermissions' && !this.config.allowBypassPermissions) {
-      throw validationError(
-        { permissionMode: 'Bypass mode is disabled on this runner.' },
-        'bypassPermissions is disabled (ALLOW_BYPASS_PERMISSIONS)',
-      );
-    }
     const harness = this.resolveHarness(input.harness);
     if (!harness.capabilities.permissionModes.includes(permissionMode)) {
       const detail = `The "${harness.id}" harness does not support permissionMode "${permissionMode}". It supports: ${harness.capabilities.permissionModes.join(', ')}.`;

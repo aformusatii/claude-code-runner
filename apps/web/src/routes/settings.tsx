@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.tsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select.tsx';
 import { Skeleton } from '@/components/ui/skeleton.tsx';
+import { SessionDefaultsSection } from '@/features/defaults/components/SessionDefaultsSection.tsx';
 import { useSetDefaultModel, useSetMcpModels } from '@/features/harnesses/api/mutations.ts';
 import {
   useHarnesses,
@@ -33,9 +34,11 @@ function SettingsPage() {
         </Button>
         <div>
           <h1 className="font-heading text-xl font-semibold tracking-tight">Settings</h1>
-          <p className="text-xs text-muted-foreground">Harnesses and first-time setup.</p>
+          <p className="text-xs text-muted-foreground">Session defaults, harnesses and first-time setup.</p>
         </div>
       </div>
+
+      <SessionDefaultsSection />
 
       <section className="space-y-3" aria-label="Harnesses">
         <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Harnesses</h2>

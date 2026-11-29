@@ -2,11 +2,12 @@ import type { PermissionMode } from '@app/shared';
 import { createSessionInputSchema } from '@app/shared';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { AlertTriangleIcon, ArrowLeftIcon, KeyRoundIcon, Loader2Icon, PlayIcon } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { Label } from '@/components/ui/label.tsx';
 import { Textarea } from '@/components/ui/textarea.tsx';
+import { useSessionDefaults } from '@/features/defaults/api/queries.ts';
 import { useHarnesses, useHarnessModels, useHarnessProviders } from '@/features/harnesses/api/queries.ts';
 import { HarnessPicker } from '@/features/harnesses/components/HarnessPicker.tsx';
 import { harnessFormOptions, needsOpenCodeSetup } from '@/features/harnesses/options.ts';
@@ -53,6 +54,19 @@ function NewSessionPage() {
   const [showMore, setShowMore] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+
+  const defaults = useSessionDefaults();
+  // Preselect the runner defaults once, but never overwrite a choice the person
+  // already made while the defaults request was in flight.
+  const touched = useRef({ harness: false, mode: false, model: false, project: false });
+  useEffect(() => {
+    const data = defaults.data;
+    if (!data) return;
+    if (!touched.current.harness) setHarnessId(data.harness);
+    if (!touched.current.mode) setMode(data.permissionMode);
+    if (!touched.current.harness && !touched.current.model) setModel(data.model ?? '');
+    if (!touched.current.project) setProject(data.project ?? '');
+  }, [defaults.data]);
 
   const harnessList = harnesses.data ?? [];
   const selected = harnessList.find((harness) => harness.id === harnessId);
@@ -169,7 +183,10 @@ function NewSessionPage() {
         <Input
           id="project"
           value={project}
-          onChange={(event) => setProject(event.target.value)}
+          onChange={(event) => {
+            touched.current.project = true;
+            setProject(event.target.value);
+          }}
           placeholder="Whole workspace, or a folder such as homelab/docs"
           list="project-options"
           autoCapitalize="none"
@@ -188,7 +205,18 @@ function NewSessionPage() {
         {fields.project ? <p className="text-xs text-destructive">{fields.project}</p> : null}
       </div>
 
-      <HarnessPicker harnesses={harnessList} selected={effectiveId} onSelect={(id) => setHarnessId(id)} />
+      <HarnessPicker
+        harnesses={harnessList}
+        selected={effectiveId}
+        onSelect={(id) => {
+          touched.current.harness = true;
+          // A model belongs to one harness; clear it rather than send an id
+          // the newly selected harness may not accept.
+          touched.current.model = true;
+          setHarnessId(id);
+          setModel('');
+        }}
+      />
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">Permissions</legend>
@@ -208,7 +236,10 @@ function NewSessionPage() {
                   name="permissionMode"
                   value={item}
                   checked={selectedMode === item}
-                  onChange={() => setMode(item)}
+                  onChange={() => {
+                    touched.current.mode = true;
+                    setMode(item);
+                  }}
                   className="mt-1 size-4 accent-[var(--primary)]"
                 />
                 <span>
@@ -247,7 +278,10 @@ function NewSessionPage() {
             <Input
               id="model"
               value={model}
-              onChange={(event) => setModel(event.target.value)}
+              onChange={(event) => {
+                touched.current.model = true;
+                setModel(event.target.value);
+              }}
               placeholder={form.modelListing ? 'Harness default' : 'Server default'}
               list="model-options"
               autoCapitalize="none"

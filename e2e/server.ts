@@ -81,7 +81,6 @@ const config = loadConfig({
   WORKSPACE_ROOT: workspace,
   DATABASE_PATH: path.join(REPO_ROOT, 'data/e2e.db'),
   DATA_DIR: path.join(REPO_ROOT, 'data/e2e-home'),
-  ALLOW_BYPASS_PERMISSIONS: 'false',
   // Tests leave sessions waiting on purpose; do not let the runner's real
   // three-slot limit turn the rest of the suite into a capacity test.
   MAX_ACTIVE_SESSIONS: '50',
