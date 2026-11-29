@@ -6,8 +6,10 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
   type Project,
+  type SessionDefaultsView,
   type SessionEvent,
   type SessionView,
+  type SetSessionDefaultsInput,
   type SourceKind,
 } from '@app/shared';
 import type { Config } from '../env.ts';
@@ -55,6 +57,12 @@ const CATALOG_TTL_MS = 30_000;
 
 const defaultModelKey = (harnessId: string) => `harness:${harnessId}:defaultModel`;
 const mcpModelsKey = (harnessId: string) => `harness:${harnessId}:mcpModels`;
+// Runner-wide start defaults. The model is deliberately NOT stored here: it is
+// the selected harness's own `harness:<id>:defaultModel`, so Settings' per-
+// harness default and the session default can never disagree.
+const defaultHarnessKey = 'defaults:harness';
+const defaultPermissionModeKey = 'defaults:permissionMode';
+const defaultProjectKey = 'defaults:project';
 const isClaudeModel = (value: string) =>
   CLAUDE_MODELS.some((model) => model.id === value) || value.startsWith('claude-');
 
@@ -130,7 +138,7 @@ export function createService({
     ): Promise<SessionView> {
       // Validate the harness and model BEFORE resolving the project or creating
       // anything: a bad request must not leave a session or start a harness.
-      const harness = await resolveHarness(input.harness);
+      const harness = await defaultHarnessEntry(input.harness);
       const requestedModel = input.model?.trim();
       const model = requestedModel
         ? validateModel(harness, requestedModel)
@@ -139,20 +147,102 @@ export function createService({
         const detail = offeredModelDetail(harness, model);
         throw validationError({ model: detail }, detail);
       }
+      // An omitted mode uses the runner's stored default. Explicit values are
+      // still validated by the manager against the harness capabilities.
+      const permissionMode =
+        input.permissionMode ?? effectivePermissionMode(harness, store.getSetting(defaultPermissionModeKey));
 
-      const resolved = await resolveProject(config.workspaceRoot, input.project);
+      // An omitted project uses the stored default; nothing stored keeps the
+      // historical "whole workspace" fallback. A bad stored folder gets a
+      // sentence that says how to fix it, unlike a raw path error.
+      const requestedProject = input.project?.trim();
+      const defaultProject = store.getSetting(defaultProjectKey)?.trim();
+      let resolved: { project: string; cwd: string };
+      try {
+        resolved = await resolveProject(
+          config.workspaceRoot,
+          requestedProject || defaultProject || undefined,
+        );
+      } catch (error) {
+        if (requestedProject) throw error;
+        const detail = defaultProject
+          ? `The default project folder "${defaultProject}" could not be used. Set another in Settings or pass project.`
+          : 'No default project folder is set and the workspace root could not be used. Set one in Settings or pass project.';
+        throw validationError({ project: detail }, detail);
+      }
       const session = await manager.create({
         prompt: input.prompt,
         project: resolved.project,
         cwd: resolved.cwd,
         source: { kind: sourceKind, ...(client ? { client } : {}) },
         harness: harness.id,
-        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+        permissionMode,
         ...(model ? { model } : {}),
         ...(input.maxTurns ? { maxTurns: input.maxTurns } : {}),
         ...(input.maxBudgetUsd ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
       });
       return session.toView();
+    },
+
+    /** The effective start defaults: stored value → env fallback → harness capability. */
+    async sessionDefaults(harnessId?: string): Promise<SessionDefaultsView> {
+      const entry = await defaultHarnessEntry(harnessId);
+      return {
+        harness: entry.id,
+        model: entry.defaultModel,
+        project: store.getSetting(defaultProjectKey)?.trim() || null,
+        permissionMode: effectivePermissionMode(entry, store.getSetting(defaultPermissionModeKey)),
+      };
+    },
+
+    /** Replaces the start defaults, validated against the live harness catalog. */
+    async setSessionDefaults(input: SetSessionDefaultsInput): Promise<SessionDefaultsView> {
+      const harness = harnesses.get(input.harness);
+      if (!harness) {
+        const detail = `Unknown harness "${input.harness}". Use one of: ${usableHarnessIds(await catalogEntries())}.`;
+        throw validationError({ harness: detail }, detail);
+      }
+      // Live, not the short-lived cache: a model or mode just added must work.
+      const entry = await loadHarness(harness);
+      if (!entry.available) {
+        const detail = `Harness "${entry.id}" is unavailable: ${entry.reason ?? 'not set up'}.`;
+        throw validationError({ harness: detail }, detail);
+      }
+      if (!entry.permissionModes.includes(input.permissionMode)) {
+        const detail = `The "${entry.id}" harness does not support permissionMode "${input.permissionMode}". It supports: ${entry.permissionModes.join(', ')}.`;
+        throw validationError({ permissionMode: detail }, detail);
+      }
+      if (input.permissionMode === 'bypassPermissions' && !config.allowBypassPermissions) {
+        const detail = 'bypassPermissions is disabled on this runner (ALLOW_BYPASS_PERMISSIONS).';
+        throw validationError({ permissionMode: detail }, detail);
+      }
+      const canonicalModel = input.model ? validateModel(entry, input.model) : null;
+      // The same realpath/inside-root check as a session's project parameter.
+      // `resolveProject` returns '.' for the root, which is the same as unset.
+      const resolvedProject = input.project
+        ? await resolveProject(config.workspaceRoot, input.project)
+        : null;
+      const canonicalProject =
+        resolvedProject && resolvedProject.project !== '.' ? resolvedProject.project : null;
+
+      store.setSetting(defaultHarnessKey, entry.id);
+      store.setSetting(defaultPermissionModeKey, input.permissionMode);
+      // The model lives in the harness's own default, never in a second key.
+      if (canonicalModel) store.setSetting(defaultModelKey(entry.id), canonicalModel);
+      else store.deleteSetting(defaultModelKey(entry.id));
+      if (canonicalProject) store.setSetting(defaultProjectKey, canonicalProject);
+      else store.deleteSetting(defaultProjectKey);
+      invalidateCatalog();
+
+      // Re-read via loadHarness so the returned model is the canonical id (or
+      // the env fallback), exactly what a subsequent session would use.
+      const fresh = await loadHarness(harness);
+      return {
+        harness: fresh.id,
+        model: fresh.defaultModel,
+        project: canonicalProject,
+        permissionMode: input.permissionMode,
+      };
     },
 
     async harnesses(): Promise<HarnessView[]> {
@@ -490,6 +580,42 @@ export function createService({
       if (catalogCache?.value === value) catalogCache = null;
     });
     return value;
+  }
+
+  /**
+   * The harness a call without an explicit one uses. The stored default wins
+   * while it is available; otherwise the registry/env default, then any
+   * available harness, so a stale setting or a sick harness never makes every
+   * front door fail. An explicit id stays strict through resolveHarness.
+   */
+  async function defaultHarnessEntry(harnessId?: string): Promise<LoadedHarness> {
+    if (harnessId?.trim()) return resolveHarness(harnessId);
+    const entries = await catalogEntries();
+    const stored = store.getSetting(defaultHarnessKey)?.trim();
+    for (const id of [stored, harnesses.defaultId()]) {
+      const entry = id ? entries.find((candidate) => candidate.id === id && candidate.available) : undefined;
+      if (entry) return entry;
+    }
+    const available = entries.find((candidate) => candidate.available);
+    if (available) return available;
+    const detail = `No harness is available right now. Enabled: ${entries.map((entry) => entry.id).join(', ') || 'none'}.`;
+    throw validationError({ harness: detail }, detail);
+  }
+
+  /**
+   * The mode a call without an explicit one uses: the stored default when the
+   * harness supports it (and bypass is allowed), then PERMISSION_MODE, then the
+   * harness's first non-bypass mode. Never escalates to bypass on its own.
+   */
+  function effectivePermissionMode(entry: LoadedHarness, storedMode: string | undefined): PermissionMode {
+    const usable = (mode: string | undefined): mode is PermissionMode =>
+      Boolean(mode) &&
+      (PERMISSION_MODES as readonly string[]).includes(mode as string) &&
+      entry.permissionModes.includes(mode as PermissionMode) &&
+      (mode !== 'bypassPermissions' || config.allowBypassPermissions);
+    if (usable(storedMode)) return storedMode;
+    if (usable(config.permissionMode)) return config.permissionMode;
+    return entry.permissionModes.find((mode) => mode !== 'bypassPermissions') ?? 'default';
   }
 
   async function resolveHarness(id?: string): Promise<LoadedHarness> {

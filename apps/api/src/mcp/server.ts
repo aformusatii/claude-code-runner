@@ -51,12 +51,12 @@ function describeHarnessParameter(config: Config, catalog: HarnessCatalog): stri
           : `${entry.id} (unavailable: ${entry.reason ?? 'not set up'})`,
       )
       .join(', ') || config.enabledHarnesses.join(', ');
-  return `Which harness runs the session: ${listed}. Omit for the default (${config.defaultHarness}).`;
+  return `Which harness runs the session: ${listed}. Omit to use the runner's default.`;
 }
 
 /** The start_session model parameter: only the models offered over MCP. */
 function describeModelParameter(catalog: HarnessCatalog): string {
-  if (catalog.length === 0) return 'The model id. Omit for the harness default.';
+  if (catalog.length === 0) return 'The model id. Omit for the runner default.';
   const parts = catalog.map((entry) => {
     if (!entry.available) return `${entry.id}: unavailable`;
     const models = entry.offeredModels
@@ -267,14 +267,53 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
     'start_session',
     {
       title: 'Start a session',
-      description: `Start a session with a task in a folder. Returns at once with a session handle; ${followUp(config).notified ? 'you will hear when the agent finishes or asks something.' : 'nobody is notified when it ends, so do not check on it in the same turn.'} Destructive: the agent can change files and run commands (it still asks for permission unless the mode says otherwise).`,
+      description: `Start a session with a task in a folder. This is the preferred tool: it applies the runner's default harness, model and permission mode, so do not choose those yourself. Returns at once with a session handle; ${followUp(config).notified ? 'you will hear when the agent finishes or asks something.' : 'nobody is notified when it ends, so do not check on it in the same turn.'} Destructive: the agent can change files and run commands (it still asks for permission unless the mode says otherwise).`,
       inputSchema: z.object({
         task: z.string().trim().min(1, 'Say what the agent should do.'),
         project: z
           .string()
           .trim()
           .describe(
-            'A folder name from list_projects. Leave it out to work in the whole workspace, for example to create a new project folder.',
+            'A folder name from list_projects. Pass it when the user names a folder; omit it to use the runner default project folder.',
+          )
+          .optional(),
+      }),
+      outputSchema: z.object({ session: sessionViewSchema }),
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    async ({ task, project }, ctx) =>
+      runTool(async () => {
+        if (allowed.length === 0) {
+          throw validationError({ permissionMode: 'MCP permission modes are empty.' });
+        }
+        const defaults = await service.sessionDefaults();
+        // Never escalate: a stored bypass default is mapped through the same
+        // non-bypass fallback as an omitted permissionMode always was.
+        const mode = fallbackPermissionMode(defaults.permissionMode, allowed);
+        const session = await service.createSession(
+          { prompt: task, project, permissionMode: mode },
+          'mcp',
+          clientName(ctx),
+        );
+        return {
+          text: `Started session ${session.id} in ${session.project === '.' ? 'the whole workspace' : session.project}. ${followUp(config).after}`,
+          structured: { session },
+        };
+      }),
+  );
+
+  server.registerTool(
+    'start_session_advanced',
+    {
+      title: 'Start a session with explicit settings',
+      description: `Start a session only when the user explicitly asked for a specific harness, model or permission mode. Never pick those on your own initiative; use start_session instead. Omitted values use the runner's defaults. Returns at once with a session handle; ${followUp(config).notified ? 'you will hear when the agent finishes or asks something.' : 'nobody is notified when it ends, so do not check on it in the same turn.'}`,
+      inputSchema: z.object({
+        task: z.string().trim().min(1, 'Say what the agent should do.'),
+        project: z
+          .string()
+          .trim()
+          .describe(
+            'A folder name from list_projects. Pass it when the user names a folder; omit it to use the runner default project folder.',
           )
           .optional(),
         harness: harnessSchema,
@@ -291,11 +330,20 @@ export function buildServer(service: Service, config: Config, catalog: HarnessCa
         if (allowed.length === 0) {
           throw validationError({ permissionMode: 'MCP permission modes are empty.' });
         }
+        // Resolving the defaults for the selected harness keeps a stored mode
+        // of another harness from leaking in.
+        const defaults = await service.sessionDefaults(harness);
         const mode =
           (permissionMode as PermissionMode | undefined) ??
-          fallbackPermissionMode(config.permissionMode, allowed);
+          fallbackPermissionMode(defaults.permissionMode, allowed);
         const session = await service.createSession(
-          { prompt: task, project, harness, permissionMode: mode, model },
+          {
+            prompt: task,
+            project,
+            harness: defaults.harness,
+            permissionMode: mode,
+            ...(model ? { model } : {}),
+          },
           'mcp',
           clientName(ctx),
         );

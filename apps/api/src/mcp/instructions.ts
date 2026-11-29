@@ -8,18 +8,16 @@ import type { Config } from '../env.ts';
  */
 export function instructions(config: Config, catalog: HarnessCatalog): string {
   const harnesses =
-    catalog.length > 0
-      ? `Harnesses (default ${config.defaultHarness}). ${catalog.map(describeHarness).join(' ')}`
-      : 'No harness is configured.';
+    catalog.length > 0 ? `Harnesses. ${catalog.map(describeHarness).join(' ')}` : 'No harness is configured.';
   const followUp = config.webhookUrl
     ? 'You will be told when the agent finishes or asks something.'
-    : "Nobody is notified when a session ends: don't poll after starting one; use get_session when the user asks.";
+    : "Nobody is notified when a session ends: don't poll; use get_session when asked.";
   return [
-    'Starts coding-agent sessions in project folders.',
-    'Tools return at once with a handle (s_… sessions, p_… prompts); pass it to later tools.',
+    'Runs agents in project folders.',
+    'Prefer start_session; use start_session_advanced only when the user explicitly names a harness, model or permission mode.',
+    'Pass project when the user names a folder; omit it for the default.',
     followUp,
     harnesses,
-    'Use exact model ids or omit model for the default.',
   ].join(' ');
 }
 

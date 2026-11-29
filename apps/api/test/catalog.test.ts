@@ -234,7 +234,7 @@ describe('MCP catalog', () => {
     const mcp = await app.connect();
 
     const refused = await mcp.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: {
         task: 'say hi',
         project: 'homelab',
@@ -264,7 +264,7 @@ describe('MCP catalog', () => {
     const mcp = await app.connect();
 
     const refused = await mcp.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: {
         task: 'say hi',
         project: 'homelab',
@@ -292,7 +292,7 @@ describe('MCP catalog', () => {
     expect(instructions).toContain('opencode: unavailable (opencode is down).');
 
     const refused = await mcp.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: { task: 'say hi', project: 'homelab', harness: 'opencode' },
     });
     expect(refused.isError).toBe(true);
@@ -301,7 +301,7 @@ describe('MCP catalog', () => {
     expect(text).toContain('Use one of: claude');
 
     const unknown = await mcp.client.callTool({
-      name: 'start_session',
+      name: 'start_session_advanced',
       arguments: { task: 'say hi', project: 'homelab', harness: 'codex' },
     });
     expect(unknown.isError).toBe(true);
