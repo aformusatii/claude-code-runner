@@ -220,6 +220,32 @@ describe('opencode harness', () => {
     void harness;
   });
 
+  it('interrupts the server when the run is aborted mid-turn', async () => {
+    const { fake, query } = await setup();
+    const abort = new AbortController();
+    // The turn never finishes on its own; only the abort ends it.
+    fake.onPrompt = () => abort.abort();
+    const done = collect(query({ abort })).catch(() => undefined);
+    await waitFor(() => fake.interrupts >= 1);
+    await done;
+    assert.equal(fake.prompts.length, 1);
+  });
+
+  it('sends no prompt when aborted before the turn starts', async () => {
+    const { fake, query } = await setup();
+    const abort = new AbortController();
+    await collect(
+      query({
+        abort,
+        input: (async function* () {
+          abort.abort();
+          yield 'hello';
+        })(),
+      }),
+    ).catch(() => undefined);
+    assert.equal(fake.prompts.length, 0);
+  });
+
   it('throws when the server disconnects mid-turn', async () => {
     const { fake, query } = await setup();
     fake.onPrompt = () => {

@@ -82,15 +82,28 @@ async function* run(
 
   const text = await readFirst(opts.input);
   if (text === null) return;
+  if (abort.aborted) return;
 
   const events = client.subscribe(sessionId, abort);
   const iterator = events[Symbol.asyncIterator]();
+
+  // `opencode serve` is shared and long-lived, unlike claude's per-turn child
+  // process: detaching this runner's listener leaves the turn running on the
+  // server, so an abort must interrupt it explicitly. Removed in `finally` so a
+  // finished run never interrupts a later turn on the same session.
+  const onAbort = () => void client.interrupt(sessionId).catch(() => undefined);
+  abort.addEventListener('abort', onAbort);
 
   let lastText = '';
   let costUsd: number | undefined;
 
   try {
     await client.prompt(sessionId, text);
+    // The abort may have interrupted before the prompt landed; repeat it now.
+    if (abort.aborted) {
+      await client.interrupt(sessionId).catch(() => undefined);
+      return;
+    }
 
     for (;;) {
       const step = await iterator.next();
@@ -142,6 +155,7 @@ async function* run(
       }
     }
   } finally {
+    abort.removeEventListener('abort', onAbort);
     await iterator.return?.().catch(() => undefined);
   }
 }
