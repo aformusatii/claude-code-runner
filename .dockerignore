@@ -16,6 +16,8 @@ requests.http
 # Not needed at runtime. Keeping these out of the build context means a docs,
 # CI or spec change no longer invalidates the `COPY . .` layer.
 .github
+.claude
+.opencode
 specs
 docs
 e2e

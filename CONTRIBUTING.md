@@ -68,10 +68,11 @@ hand when they help.
 
 ## Agents
 
-An agent working in this repository follows `AGENTS.md`. It stops at a green PR:
-it never merges and never deploys. The owner asks for a deploy separately. A
-`/ship <issue>` command and label-driven dispatch are Slice 4; until then, start
-a session in this folder and ask it to implement issue `#N` following this file.
+An agent working here follows `AGENTS.md` and `docs/agents/ship.md`. The owner
+starts work with `/plan <issue>` and `/ship <issue>` (Claude Code and OpenCode
+both read the project commands). `/plan` posts a plan and stops; `/ship` builds
+to a green PR and stops. Neither merges nor deploys. Label-driven dispatch from
+GitHub is a later slice.
 
 ## Repository settings
 
