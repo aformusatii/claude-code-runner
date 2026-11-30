@@ -10,8 +10,9 @@ services:
     # The docker.sock group on the host (stat -c %g /var/run/docker.sock).
     group_add:
       - "${DOCKER_GID:-999}"
-    ports:
-      - "${APP_PORT:-8064}:3000"
+    network_mode: host
+    environment:
+      PORT: "${APP_PORT:-8064}"
     volumes:
       # Claude Code login/settings, gh login, git config and the SQLite database.
       - ${HOME_DIR:-./home}:/home/node
