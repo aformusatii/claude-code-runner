@@ -391,6 +391,7 @@ Claude Code reads its own settings, `CLAUDE.md`, skills and MCP servers from the
 - Project paths never escape `WORKSPACE_ROOT` (realpath check).
 - Behind SSO on a public address, two logins apply: SSO first, then the runner's token. `/mcp` is not meant for the public address.
 - `.env` and `home/` hold credentials. Both are gitignored and dockerignored.
+- Report vulnerabilities privately via [`SECURITY.md`](SECURITY.md); do not open a public issue.
 
 ---
 

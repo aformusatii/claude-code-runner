@@ -57,6 +57,17 @@ replaces the old manual "check the tools as uid 1000" step.
 - Deploys are explicit and owner-requested via `runner-deploy` (Phase 3).
   Agents never deploy on their own initiative.
 
+## Dependencies and supply chain
+
+- Every `uses:` is a full commit SHA with a `# vX.Y.Z` comment. Never commit a
+  tag ref; `sha_pinning_required` rejects one.
+- Dependabot runs weekly: runtime npm/docker updates are `fix(deps)` (a patch
+  release), dev deps `chore(deps)`, actions `ci(deps)`. Majors stay individual.
+- `@opencode/cli` is a Dockerfile pin, not an npm dependency. Bump it by hand
+  and run `scripts/image-smoke.sh` afterwards.
+- Report vulnerabilities through `SECURITY.md` (private advisory), never a
+  public issue.
+
 ## Folder structure
 
 ```

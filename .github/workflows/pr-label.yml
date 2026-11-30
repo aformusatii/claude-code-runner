@@ -28,9 +28,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           TITLE: ${{ github.event.pull_request.title }}
+          ACTOR: ${{ github.actor }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
           lower=$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]')
+
+          # A grouped Dependabot PR can be titled "Bump the runtime group ..."
+          # even though dependabot.yml sets a prefix. Rewrite only a bot title
+          # that is not conventional; an existing prefix is left alone. The
+          # `edited` trigger then re-runs pr-title against the new title.
+          if [ "$ACTOR" = "dependabot[bot]" ] && \
+             ! printf '%s' "$lower" | grep -qE '^[a-z]+(\([^)]*\))?!?: '; then
+            case "$HEAD_REF" in
+              *github_actions*) dep_prefix="ci(deps)" ;;
+              *docker*) dep_prefix="fix(deps)" ;;
+              *development*) dep_prefix="chore(deps)" ;;
+              *) dep_prefix="fix(deps)" ;;
+            esac
+            TITLE="${dep_prefix}: ${TITLE}"
+            lower=$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]')
+            gh pr edit "$PR" --title "$TITLE" >/dev/null
+          fi
 
           # `(deps)` wins: Dependabot can title a PR `fix(deps): ...` and it
           # should still be filed under Dependencies, not Fixes.

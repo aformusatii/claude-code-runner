@@ -111,6 +111,24 @@ else
   fi
 fi
 
+# --- supply chain -----------------------------------------------------------
+# Run --apply only after the SHA-pinning PR is merged: sha_pinning_required
+# rejects a workflow that still uses a tag. CodeQL default setup is advisory,
+# not a required check.
+run gh api -X PUT "repos/$R/vulnerability-alerts"
+run gh api -X PUT "repos/$R/automated-security-fixes"
+run gh api -X PUT "repos/$R/private-vulnerability-reporting"
+run gh api -X PUT "repos/$R/actions/permissions" \
+  -F enabled=true -f allowed_actions=all -F sha_pinning_required=true
+
+if [ "$APPLY" = 1 ]; then
+  printf '%s' '{"state":"configured","query_suite":"default","languages":["javascript-typescript","actions"]}' \
+    | gh api -X PATCH "repos/$R/code-scanning/default-setup" --input - >/dev/null
+  echo "configured CodeQL default setup (javascript-typescript, actions)"
+else
+  echo "  + configure CodeQL default setup (javascript-typescript, actions)"
+fi
+
 # --- project board ----------------------------------------------------------
 # Projects v2 is user-owned and needs the `project` scope, which the CI token
 # never has. One-time, from the owner's machine:
