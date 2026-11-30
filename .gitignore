@@ -26,6 +26,9 @@ docker-compose.override.yml
 prompt.md
 requests.http
 
+# Machine-specific facts (stage folder, host paths, image digests). Never tracked.
+AGENTS.local.md
+
 # Runner home (contains Claude/gh credentials) and SQLite data.
 home/
 data/

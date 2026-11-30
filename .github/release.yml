@@ -1,0 +1,19 @@
+# Groups the auto-generated release notes. The `pr-label` workflow applies these
+# labels from the Conventional Commit prefix, so a title is enough to file a PR
+# under the right heading.
+changelog:
+  exclude:
+    labels: ["skip-changelog"]
+  categories:
+    - title: Features
+      labels: ["type:feature"]
+    - title: Fixes
+      labels: ["type:fix", "type:security"]
+    - title: Performance and refactors
+      labels: ["type:perf", "type:refactor"]
+    - title: Dependencies
+      labels: ["type:deps"]
+    - title: Documentation and delivery
+      labels: ["type:docs", "type:infra"]
+    - title: Other changes
+      labels: ["*"]

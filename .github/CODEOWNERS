@@ -1,0 +1,3 @@
+# One owner, so CODEOWNERS only routes review requests. Required approvals stay
+# at zero in the ruleset until there is a second maintainer.
+* @aformusatii

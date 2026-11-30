@@ -1,0 +1,59 @@
+name: Bug report
+description: Something is broken. Redact tokens, IPs and stage hostnames.
+title: "[bug] "
+labels: ["state:inbox", "type:bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The actual behaviour, including the exact error text.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Enough that someone else can trigger it.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - API
+        - Web
+        - MCP
+        - Engine / harnesses
+        - Build and delivery
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release tag or commit SHA, if known.
+      placeholder: "v0.1.0 or 92b0099"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Redact `API_TOKEN`, `WEBHOOK_TOKEN`, Claude/GitHub credentials and anything behind SSO.

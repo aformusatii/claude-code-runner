@@ -1,0 +1,66 @@
+name: PR label
+
+# Labels a pull request from its Conventional Commit title. Uses
+# `pull_request_target` because it only reads the title and edits labels: no
+# code is checked out, so a fork cannot influence it. It runs on the base
+# branch's copy of this workflow.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: pr-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Apply the type label from the title
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          lower=$(printf '%s' "$TITLE" | tr '[:upper:]' '[:lower:]')
+
+          # `(deps)` wins: Dependabot can title a PR `fix(deps): ...` and it
+          # should still be filed under Dependencies, not Fixes.
+          type=""
+          if printf '%s' "$lower" | grep -q '(deps)'; then
+            type="type:deps"
+          elif [[ "$lower" =~ ^feat ]]; then type="type:feature"
+          elif [[ "$lower" =~ ^fix ]]; then type="type:fix"
+          elif [[ "$lower" =~ ^docs ]]; then type="type:docs"
+          elif [[ "$lower" =~ ^perf ]]; then type="type:perf"
+          elif [[ "$lower" =~ ^refactor ]]; then type="type:refactor"
+          elif [[ "$lower" =~ ^(ci|build) ]]; then type="type:infra"
+          elif [[ "$lower" =~ ^(chore|test|style|revert) ]]; then type="type:chore"
+          fi
+
+          if [ -z "$type" ]; then
+            echo "Not a Conventional Commit title yet; leaving type labels alone."
+            echo "Expected e.g. 'feat(api): ...' or 'fix: ...'."
+            exit 0
+          fi
+
+          # Exactly one type label, so the release notes stay unambiguous.
+          for other in type:feature type:fix type:docs type:perf type:refactor \
+                       type:infra type:chore type:deps; do
+            if [ "$other" != "$type" ]; then
+              gh pr edit "$PR" --remove-label "$other" >/dev/null 2>&1 || true
+            fi
+          done
+          gh pr edit "$PR" --add-label "$type"
+
+          if [ "$type" = "type:infra" ]; then
+            gh pr edit "$PR" --add-label "area:ci" >/dev/null 2>&1 || true
+          fi
