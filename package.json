@@ -13,7 +13,7 @@
     "dev": "concurrently -n api,web -c blue,magenta \"npm run dev -w @app/api\" \"npm run dev -w @app/web\"",
     "build": "npm run build -w @app/web",
     "start": "NODE_ENV=production node apps/api/src/server.ts",
-    "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p e2e",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p e2e && tsc --noEmit -p scripts",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "vitest run",

@@ -1,18 +1,12 @@
 # Machine-specific additions to docker-compose.yml. Copy this file to
-# docker-compose.override.yml (gitignored) and adjust the names; compose merges
-# the override automatically on `docker compose up`.
+# docker-compose.override.yml (gitignored) and adjust; compose merges it
+# automatically on `docker compose up`.
 #
-# This example joins an existing Docker network, so a reverse proxy running on
-# that network can reach the app as my-app:3000 instead of through a host IP.
+# The runner uses host networking on purpose (it reaches LAN devices by IP), so
+# this example adds an extra mount rather than a port mapping. To put it behind
+# a proxy on a Docker network instead, add `network_mode: !reset null` here and
+# declare the network.
 services:
-  app:
-    # A fixed name, because the proxy addresses the app by container name.
-    container_name: my-app
-    networks:
-      - proxy-network
-
-networks:
-  # Created outside this project (`docker network create proxy-network`), so
-  # compose only joins it and never deletes it.
-  proxy-network:
-    external: true
+  claude-code-runner:
+    volumes:
+      - /srv/runner-backups:/srv/runner-backups:ro

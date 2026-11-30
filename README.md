@@ -45,12 +45,19 @@ In production the API serves the built SPA too: **one process, one port, one ori
 ```bash
 git clone https://github.com/aformusatii/claude-code-runner.git
 cd claude-code-runner
-mkdir home
+mkdir -p home
 cp .env.example .env
-# edit .env: API_TOKEN, WORKSPACE_DIR, DOCKER_GID, and a Claude login
-docker compose up -d --build
+# edit .env: API_TOKEN, WORKSPACE_DIR, DOCKER_GID, and a Claude login.
+# Pin a release in RUNNER_IMAGE (e.g. ...:0.1.0); latest follows the last release.
+docker compose pull
+docker compose up -d
 curl -s localhost:8064/api/health
 ```
+
+To build from source instead, keep the image out of it:
+`docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`.
+That uses `DEV_PORT` (8065), the `claude-code-runner:dev` tag and the
+`claude-code-runner-dev` container, so it can never replace a pulled image.
 
 Open `http://<host>:8064/` and enter `API_TOKEN`. The token is validated before it is stored; it is encrypted on the device (see [The web app](#the-web-app)).
 
@@ -69,6 +76,26 @@ Optional: `GH_TOKEN` (or `gh auth login` in the container) lets Claude push and 
 ### What is in the image
 
 Node 24, git, the GitHub CLI, the Docker CLI with the compose plugin (it talks to the mounted host socket), Python 3 with venv/pip, build-essential, ripgrep, jq and curl. The `claude` CLI is the binary bundled with the Agent SDK, so its version always matches. The container runs as uid 1000 and gets Docker access through `group_add: DOCKER_GID`.
+
+### Images, releases and provenance
+
+Every pull request builds the image once and smoke-tests that exact digest.
+Merging re-tags the same digest; nothing is rebuilt after the checks passed.
+
+| Tag | Meaning |
+|---|---|
+| `X.Y.Z`, `X.Y` | a release |
+| `latest` | the last release |
+| `main` | the last merge to `main` |
+| `pr-N`, `sha-*`, `tree-*` | temporary PR images, pruned 3 days after the PR closes |
+
+Pin a release (or a digest) in production, and verify where it was built:
+
+```bash
+docker pull ghcr.io/aformusatii/claude-code-runner:0.1.0
+gh attestation verify oci://ghcr.io/aformusatii/claude-code-runner:0.1.0 \
+  -R aformusatii/claude-code-runner
+```
 
 ---
 
@@ -95,6 +122,7 @@ For a local run, put at least `API_TOKEN=dev-token-1234567890` in `.env` (or exp
 | `npm run db:generate` | Generate a migration after editing `apps/api/src/db/schema.ts` |
 | `npm run icons` | Regenerate PWA icons from `apps/web/public/logo.svg` |
 | `npm run smoke:opencode` | Opt-in check against the real local `opencode` (isolated temp dir); not in CI |
+| `scripts/image-smoke.sh <image-ref>` | Start a built image with the shipped compose and check uid, tools, socket, migrations, auth and stop; CI runs it on every PR |
 
 The **fake Claude** lives in `apps/api/test/helpers.ts` and is reachable only from the tests and `e2e/server.ts`; the production entry has no switch for it.
 

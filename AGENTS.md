@@ -20,7 +20,7 @@ Run everything from the repository root.
 | `npm run dev` | API on :3000 (`node --watch`) + Vite on :5173 (proxies `/api`) |
 | `npm run build` | Build the web app into `apps/web/dist` (the API needs no build) |
 | `npm start` | Production server: API + built SPA on one port (:3000) |
-| `npm run typecheck` | `tsc --noEmit` for every workspace and `e2e/` |
+| `npm run typecheck` | `tsc --noEmit` for every workspace, `e2e/` and `scripts/` |
 | `npm run lint` | Biome lint + format check (`npm run format` fixes) |
 | `npm test` | Vitest: shared, API (in-memory SQLite + fake Claude), pure web logic |
 | `npm run test:e2e` | Playwright against a production build with a fake Claude, 3 viewports |
@@ -28,12 +28,13 @@ Run everything from the repository root.
 | `npm run db:generate` | Generate a migration after editing `apps/api/src/db/schema.ts` |
 | `npm run db:studio` | Drizzle Studio |
 | `npm run icons` | Regenerate PWA icons from `apps/web/public/logo.svg` |
-| `docker compose up -d --build` | Build and run the container (needs `.env`) |
+| `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build` | Build and run the container from this checkout (needs `.env`) |
+| `scripts/image-smoke.sh <image-ref>` | Start a built image with the shipped compose and check uid, tools, socket, migrations, auth and stop (CI runs it on every PR) |
 
 **Before calling a change done:** `npm run typecheck && npm run lint && npm test`
 must pass. Run `npm run test:e2e` when UI or API behaviour changes. After
-Dockerfile changes: build the image and check `claude --version`,
-`opencode --version`, `gh --version` and `docker ps` inside it as uid 1000.
+Dockerfile or compose changes: run `scripts/image-smoke.sh <image-ref>`; it
+replaces the old manual "check the tools as uid 1000" step.
 
 ## Requests and delivery
 
@@ -46,10 +47,11 @@ Dockerfile changes: build the image and check `claude --version`,
 - Exactly one `state:*` label is set at a time (`inbox`, `planned`, `building`,
   `review`, `merged`, `deployed`, `blocked`). `issue-state.yml` owns the
   PR-driven transitions; set `state:planned` and `state:building` yourself.
-- Required check today: the CI `test` job. `image`, `smoke` and `pr-title` join
-  the ruleset with the build-once pipeline (`specs/build-and-delivery.md`
-  Phase 1).
-- The image is built once per PR and promoted; nothing is rebuilt after merge.
+- Required checks: `test` (CI), `image`, `smoke` and `pr-title`. A PR also
+  needs its branch up to date with `main`; both settings are what make the
+  merge tree equal the tested tree.
+- The image is built once per PR (`:pr-N`, `:sha-<head>`, `:tree-<tree>`) and
+  promoted on merge; nothing is rebuilt after merge.
 - Deploys are explicit and owner-requested via `runner-deploy` (Phase 3).
   Agents never deploy on their own initiative.
 

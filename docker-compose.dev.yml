@@ -1,0 +1,12 @@
+# Build the runner from this checkout instead of pulling the published image.
+# A local build uses its own tag, container name and port, so it can never
+# replace the image or container a real deployment is running.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+services:
+  claude-code-runner:
+    build: .
+    image: claude-code-runner:dev
+    container_name: claude-code-runner-dev
+    environment:
+      PORT: "${DEV_PORT:-8065}"

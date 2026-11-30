@@ -9,8 +9,12 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   forbidOnly: !!process.env.CI,
+  // One retry absorbs a genuinely flaky browser test; failOnFlakyTests keeps it
+  // visible instead of letting a test that only passes on retry stay green.
   retries: process.env.CI ? 1 : 0,
-  reporter: [['list']],
+  failOnFlakyTests: !!process.env.CI,
+  // `github` annotates the failing line in the PR; `list` stays readable in logs.
+  reporter: process.env.CI ? [['github'], ['list']] : [['list']],
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',

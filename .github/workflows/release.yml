@@ -1,0 +1,333 @@
+# Runs on every push to main. Build-once means nothing here builds:
+#   promote  re-tags the digest the PR smoke test passed (found by the commit's
+#            git tree hash) as :main, and never rebuilds.
+#   release  derives the next SemVer from the squash commits since the last tag
+#            and, when one of them publishes, tags the same digest
+#            :X.Y.Z / :X.Y / :latest, creates the git tag and the GitHub Release.
+#
+# A commit that does not publish (docs/test/ci/chore/refactor/build) stops
+# after promote: :main moved, no release.
+#
+# The first run on a repository with no tags establishes v0.0.0 as the baseline
+# and releases nothing, so the history before this pipeline does not become a
+# release. The next releasable merge becomes v0.1.0.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time; never cancel a run that may be half way through
+# creating a tag or a Release. GitHub keeps only one pending run per group, so
+# the bump is computed over every commit since the last tag, not just HEAD: a
+# dropped run's commit still contributes its bump to the survivor.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  promote:
+    name: promote
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      digest: ${{ steps.promote.outputs.digest }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Compute the git tree hash
+        id: tree
+        run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      # With the squash-merge + up-to-date rules, the merge commit's tree equals
+      # the PR head's tree, so its :tree-<hash> tag is the image that was tested.
+      # Re-tagging copies the index unchanged (same digest). Neither this file
+      # nor this job may build.
+      - name: Promote the tested image to :main
+        id: promote
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TREE: ${{ steps.tree.outputs.tree }}
+        run: |
+          set -euo pipefail
+          tree_ref="${IMAGE}:tree-${TREE}"
+          if ! digest="$(docker buildx imagetools inspect "$tree_ref" --format '{{.Manifest.Digest}}' 2>/dev/null)"; then
+            echo "::error::No ghcr image for tree ${TREE} (${tree_ref}). Nothing was rebuilt and nothing was released. If this change came from a fork PR, re-open it from a branch of this repository. Otherwise re-run the image and smoke jobs of the merged PR's head, then re-run this workflow."
+            exit 1
+          fi
+          echo "tree tag ${tree_ref} -> ${digest}"
+
+          docker buildx imagetools create -t "${IMAGE}:main" "${IMAGE}@${digest}"
+          main_digest="$(docker buildx imagetools inspect "${IMAGE}:main" --format '{{.Manifest.Digest}}')"
+          echo "${IMAGE}:main -> ${main_digest}"
+
+          if [[ "$main_digest" != "$digest" ]]; then
+            echo "::error::${IMAGE}:main resolved to ${main_digest}, expected the tested digest ${digest}"
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Promoted"
+            echo ""
+            echo "\`:main\` -> \`${digest}\` (tree \`${TREE}\`), no rebuild."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: release
+    needs: promote
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+      pull-requests: read
+      attestations: read
+
+    steps:
+      # Full history and tags: the bump is computed over every commit since the
+      # latest `v*` tag and --generate-notes lists the changes since it.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute the release
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          existing="$(git tag --points-at HEAD --list 'v[0-9]*' | sort -V | tail -n1)"
+          baseline=false
+          if [[ -n "$existing" ]]; then
+            version="${existing#v}"
+            echo "HEAD already carries ${existing}; this run verifies and repairs its artifacts."
+          else
+            latest="$(git tag --list 'v[0-9]*' | sort -V | tail -n1)"
+            if [[ -z "$latest" ]]; then
+              # No tags yet: record the starting point instead of turning the
+              # whole pre-pipeline history into a release.
+              baseline=true
+              version="0.0.0"
+              echo "No v* tag yet; establishing v0.0.0 at ${GITHUB_SHA}."
+            else
+              range="${latest}..HEAD"
+              git log --reverse --format='%H%x00%s%x00%b%x1e' "$range" > commits.log
+              version="$(node scripts/next-version.ts --latest "$latest" --git-log-file commits.log)"
+              echo "commits since ${latest}: $(git rev-list --count "$range")"
+            fi
+          fi
+
+          publish=false
+          if [[ "$baseline" == "true" ]]; then
+            {
+              echo "### Baseline tag"
+              echo ""
+              echo "No release: \`v0.0.0\` is being created at this commit so the next releasable merge starts from it."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$version" == "0.0.0" ]]; then
+            {
+              echo "### Baseline"
+              echo ""
+              echo "\`v0.0.0\` is the starting point; it is not a release."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -z "$version" ]]; then
+            latest="$(git tag --list 'v[0-9]*' | sort -V | tail -n1)"
+            {
+              echo "### No release for this commit"
+              echo ""
+              echo "\`:main\` moved to \`${{ needs.promote.outputs.digest }}\`; none of the commits since \`${latest}\` publishes a version."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            publish=true
+          fi
+
+          head_subject="$(git log -1 --format=%s)"
+          pr="$(printf '%s' "$head_subject" | sed -n 's/.*(#\([0-9][0-9]*\))$/\1/p')"
+          echo "baseline=${baseline}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "pr=${pr}" >> "$GITHUB_OUTPUT"
+          echo "release: ${version:-none}, publish: ${publish}, baseline: ${baseline}, pr: ${pr:-unknown}"
+
+      - name: Establish the v0.0.0 baseline
+        if: steps.version.outputs.baseline == 'true'
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify refs/tags/v0.0.0 >/dev/null; then
+            echo "v0.0.0 already exists."
+            exit 0
+          fi
+          git tag v0.0.0 "$GITHUB_SHA"
+          git push origin v0.0.0
+          echo "v0.0.0 -> $GITHUB_SHA"
+
+      - name: Set up Docker Buildx
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the build attestation
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ needs.promote.outputs.digest }}
+        run: gh attestation verify "oci://${IMAGE}@${DIGEST}" -R "$GITHUB_REPOSITORY"
+
+      # The BuildKit SBOM is already in the image as an attestation; extract it
+      # for the Release instead of running another SBOM tool.
+      - name: Extract the SBOM
+        id: sbom
+        if: steps.version.outputs.publish == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ needs.promote.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "${IMAGE}@${DIGEST}" \
+               --format '{{ json .SBOM.SPDX }}' > sbom.spdx.json 2>/dev/null \
+             && [[ -s sbom.spdx.json ]] \
+             && [[ "$(tr -d '[:space:]' < sbom.spdx.json)" != "null" ]]; then
+            echo "sbom=true" >> "$GITHUB_OUTPUT"
+            echo "SBOM: $(wc -c < sbom.spdx.json) bytes"
+          else
+            rm -f sbom.spdx.json
+            echo "sbom=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No SPDX SBOM found in the image; releasing without an SBOM asset."
+          fi
+
+      # Everything is prepared and verified before the first tag moves, so a
+      # failed release cannot leave :X.Y.Z / :latest or the git tag behind.
+      - name: Prepare the release notes
+        if: steps.version.outputs.publish == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ needs.promote.outputs.digest }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PR: ${{ steps.version.outputs.pr }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$PR" ]]; then
+            pr_line="PR: https://github.com/${GITHUB_REPOSITORY}/pull/${PR}"
+            checks_line="Checks: https://github.com/${GITHUB_REPOSITORY}/pull/${PR}/checks"
+          else
+            pr_line="PR: (not a squash merge)"
+            checks_line="Checks: the required checks on \`main\`"
+          fi
+
+          cat > notes.md <<NOTES
+          ## Docker image
+
+          - Digest: \`${DIGEST}\`
+          - Pin this digest: \`${IMAGE}@${DIGEST}\`
+
+          \`\`\`bash
+          docker pull ${IMAGE}:${VERSION}
+          \`\`\`
+
+          This release re-tags the digest built and smoke-tested on the PR; nothing was rebuilt after the merge.
+
+          ${pr_line}
+          ${checks_line}
+
+          ## Verify
+
+          \`\`\`bash
+          gh attestation verify oci://${IMAGE}@${DIGEST} -R ${GITHUB_REPOSITORY}
+          \`\`\`
+          NOTES
+          echo "notes.md prepared"
+
+      - name: Tag the released image (no build)
+        if: steps.version.outputs.publish == 'true'
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ needs.promote.outputs.digest }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          major_minor="${VERSION%.*}"
+          docker buildx imagetools create \
+            -t "${IMAGE}:${VERSION}" \
+            -t "${IMAGE}:${major_minor}" \
+            -t "${IMAGE}:latest" \
+            "${IMAGE}@${DIGEST}"
+          echo "Tagged ${IMAGE}:${VERSION}, :${major_minor}, :latest at ${DIGEST}"
+
+      - name: Create the git tag
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            tagged="$(git rev-list -n1 "v${VERSION}")"
+            if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "::error::v${VERSION} points at ${tagged}, not ${GITHUB_SHA}"
+              exit 1
+            fi
+            echo "v${VERSION} already exists at ${GITHUB_SHA}"
+            exit 0
+          fi
+          git tag "v${VERSION}" "$GITHUB_SHA"
+          git push origin "v${VERSION}"
+
+      - name: Publish the GitHub Release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "Release v${VERSION} already exists."
+            exit 0
+          fi
+          assets=()
+          if [[ "${{ steps.sbom.outputs.sbom }}" == "true" ]]; then
+            assets+=(sbom.spdx.json)
+          fi
+          gh release create "v${VERSION}" \
+            --verify-tag \
+            --title "v${VERSION}" \
+            --notes-file notes.md \
+            --generate-notes \
+            "${assets[@]}"
+          echo "Released v${VERSION} at ${{ needs.promote.outputs.digest }}"

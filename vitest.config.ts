@@ -29,6 +29,14 @@ export default defineConfig({
           environment: 'node',
         },
       },
+      {
+        test: {
+          name: 'scripts',
+          root: './scripts',
+          include: ['*.test.ts', '*.test.mjs'],
+          environment: 'node',
+        },
+      },
     ],
   },
 });

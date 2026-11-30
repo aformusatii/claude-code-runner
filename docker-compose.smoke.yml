@@ -1,0 +1,24 @@
+# Only scripts/image-smoke.sh uses this file. It layers on the shipped
+# docker-compose.yml so the test runs the same service shape as a deployment,
+# but with named volumes, a throwaway token and no real .env.
+services:
+  claude-code-runner:
+    image: ${RUNNER_IMAGE:?set RUNNER_IMAGE to the image under test}
+    # The base file reads the real .env (credentials); the smoke test must not.
+    env_file: !override []
+    environment:
+      NODE_ENV: production
+      PORT: "${APP_PORT:?set APP_PORT to a free port}"
+      API_TOKEN: "${SMOKE_TOKEN:?set SMOKE_TOKEN}"
+      DATA_DIR: /home/node/.claude-code-runner
+      WORKSPACE_ROOT: /opt/workspace
+    # Named volumes keep the test away from the owner's home and projects.
+    volumes: !override
+      - smoke-home:/home/node
+      - smoke-workspace:/opt/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: "no"
+
+volumes:
+  smoke-home:
+  smoke-workspace:

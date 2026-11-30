@@ -1,11 +1,13 @@
-# Runs the quality gates from AGENTS.md on every push and pull request:
-# typecheck, lint and unit tests, then the Playwright suite against a
-# production build (the same single-port server that Docker ships).
+# Runs the quality gates from AGENTS.md on every pull request: typecheck, lint
+# and unit tests, then the Playwright suite against a production build (the
+# same single-port server that Docker ships).
+#
+# No run on push to main: `main` only accepts a PR whose checks passed, and the
+# merge commit's tree is that PR's tree. Re-running the suite there would test
+# the same code again. The job name `test` is a required check on main.
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
