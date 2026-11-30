@@ -40,8 +40,8 @@ Run the gates in `AGENTS.md` before opening the PR. GitHub is the verdict.
 Squash only. The squash commit is the PR title + body, so the title is the
 permanent record. The image built and smoke-tested on the PR is promoted on
 merge — never rebuilt. A `feat`/`fix`/`perf`/breaking merge also publishes a
-release once the build-once pipeline from `specs/build-and-delivery.md` Phase 1
-lands.
+release. The first run on a repository with no tags creates `v0.0.0` as the
+baseline, so the history before the pipeline does not become a release.
 
 ## 5. Deploy
 

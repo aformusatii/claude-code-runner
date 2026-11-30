@@ -90,9 +90,10 @@ run gh api -X PATCH "repos/$R" \
 run gh api -X PUT "repos/$R/immutable-releases"
 
 # --- ruleset ----------------------------------------------------------------
-# Today the required check is the CI `test` job. `image`, `smoke` and
-# `pr-title` join it when specs/build-and-delivery.md Phase 1 lands; change
-# .github/ruleset-main.json and this comment in that same PR.
+# Four required checks: the CI `test` job plus the build-once `image`, `smoke`
+# and `pr-title` jobs. `image` and `smoke` only exist once the pull request has
+# run, so apply this after they have reported at least once (see
+# specs/build-and-delivery.md Phase 1/2).
 existing=$(gh api "repos/$R/rulesets" --jq '.[] | select(.name=="main") | .id' || true)
 if [ -n "$existing" ]; then
   if [ "$APPLY" = 1 ]; then
