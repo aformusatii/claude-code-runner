@@ -1,0 +1,67 @@
+# Weekly, grouped dependency updates.
+#
+# Runtime dependencies ship in the image, so they use `fix(deps)` and produce a
+# patch release. Development dependencies use `chore(deps)` and actions use
+# `ci(deps)`: neither changes the runtime image, so neither releases.
+#
+# Grouped PR titles are shaped by the group identifier, so `pr-label.yml`
+# normalizes a non-conventional `dependabot[bot]` title to the right prefix.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:17"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels: ["type:deps"]
+    commit-message:
+      prefix: "fix(deps)"
+      prefix-development: "chore(deps)"
+    ignore:
+      # Workspace packages are linked by the root lockfile, not fetched.
+      - dependency-name: "@app/*"
+    groups:
+      runtime:
+        dependency-type: production
+        patterns: ["*"]
+        # Majors stay individual: the SDK and harness clients need a human look.
+        update-types: ["minor", "patch"]
+      development:
+        dependency-type: development
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:17"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 2
+    labels: ["type:deps"]
+    commit-message:
+      prefix: "fix(deps)"
+    groups:
+      base-image:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:17"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels: ["type:deps"]
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
