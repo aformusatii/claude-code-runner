@@ -1,0 +1,84 @@
+name: Issue state
+
+# Keeps exactly one `state:*` label on the issues a PR touches, so a Project
+# board can group by labels (no custom field, no PAT needed) and `gh issue
+# list --label state:review` is a reliable queue.
+#
+# The owner or an agent moves `state:planned` and `state:building`; this
+# workflow owns the transitions that follow from a PR.
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, closed]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: issue-state-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Move the linked issues to the right state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          ISSUE: ${{ github.event.issue.number }}
+          PR: ${{ github.event.pull_request.number }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          states="state:inbox state:planned state:building state:review state:merged state:deployed state:blocked"
+
+          set_state() {
+            local issue="$1" want="$2" s
+            for s in $states; do
+              [ "$s" = "$want" ] && continue
+              gh issue edit "$issue" --remove-label "$s" >/dev/null 2>&1 || true
+            done
+            gh issue edit "$issue" --add-label "$want" >/dev/null
+          }
+
+          if [ "$EVENT" = "issues" ]; then
+            current=$(gh issue view "$ISSUE" --json labels --jq '.labels[].name' || true)
+            if ! printf '%s\n' "$current" | grep -q '^state:'; then
+              gh issue edit "$ISSUE" --add-label "state:inbox" >/dev/null
+            fi
+            exit 0
+          fi
+
+          # A draft is not in review yet. A closed PR is handled below.
+          if [ "$ACTION" != "closed" ] && \
+             [ "$(gh pr view "$PR" --json isDraft --jq .isDraft)" = "true" ]; then
+            exit 0
+          fi
+
+          # The PR body is the link: `Closes #12`, `Fixes #12`, `Resolves #12`.
+          issues=$(printf '%s' "$BODY" \
+            | grep -Eio '(close[sd]?|fix(e[sd])?|resolve[sd]?)[[:space:]]+#[0-9]+' \
+            | grep -Eo '[0-9]+' | sort -u || true)
+          if [ -z "$issues" ]; then
+            echo "No linked issue in the PR body; nothing to move."
+            exit 0
+          fi
+
+          for i in $issues; do
+            if [ "$ACTION" = "closed" ] && [ "$MERGED" = "true" ]; then
+              set_state "$i" "state:merged"
+            elif [ "$ACTION" = "closed" ]; then
+              # Closed unmerged: the work needs another attempt, not a new issue.
+              set_state "$i" "state:planned"
+            else
+              set_state "$i" "state:review"
+            fi
+          done

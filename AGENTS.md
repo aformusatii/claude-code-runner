@@ -35,6 +35,24 @@ must pass. Run `npm run test:e2e` when UI or API behaviour changes. After
 Dockerfile changes: build the image and check `claude --version`,
 `opencode --version`, `gh --version` and `docker ps` inside it as uid 1000.
 
+## Requests and delivery
+
+- Start from an issue (`.github/ISSUE_TEMPLATE`), one per change. The PR body
+  links it with `Closes #N`; the squash commit is the PR title + body.
+- `main` is protected by the `main` ruleset: every change goes through a pull
+  request, small fixes included. PR titles are Conventional Commits
+  (`feat:`, `fix:`, `docs:` …); the prefix drives the type label, the version
+  bump and the release notes.
+- Exactly one `state:*` label is set at a time (`inbox`, `planned`, `building`,
+  `review`, `merged`, `deployed`, `blocked`). `issue-state.yml` owns the
+  PR-driven transitions; set `state:planned` and `state:building` yourself.
+- Required check today: the CI `test` job. `image`, `smoke` and `pr-title` join
+  the ruleset with the build-once pipeline (`specs/build-and-delivery.md`
+  Phase 1).
+- The image is built once per PR and promoted; nothing is rebuilt after merge.
+- Deploys are explicit and owner-requested via `runner-deploy` (Phase 3).
+  Agents never deploy on their own initiative.
+
 ## Folder structure
 
 ```

@@ -1,0 +1,84 @@
+name: Change request
+description: Ask for a change. This issue is the unit of work from plan to deploy.
+title: "[request] "
+labels: ["state:inbox", "type:request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One request = one issue = one branch = one PR. Keep it small enough to
+        review in one sitting. The plan is written as a comment on this issue;
+        Large requests get a spec in `specs/` before any code.
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: What should be true when this is done? Describe behaviour, not implementation.
+      placeholder: "The runner exposes ... so that ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why now
+      description: The problem this solves and who feels it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Testable statements. The PR's definition of done must cover these.
+      value: |
+        - [ ] 
+        - [ ] 
+    validations:
+      required: true
+
+  - type: textarea
+    id: non-goals
+    attributes:
+      label: Non-goals
+      description: What this explicitly does not change. This keeps the PR small.
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: Large work needs a spec before code.
+      options:
+        - Small — fix/docs/chore, one session, no spec
+        - Feature — plan in a comment first, then build
+        - Large — needs a spec in specs/
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - API
+        - Web
+        - MCP
+        - Engine / harnesses
+        - Build and delivery
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: risk
+    attributes:
+      label: Risk and rollback
+      description: What could break, and how do we get back? Mention migrations and config changes.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra context
+      description: Links, screenshots, prior art. Do not paste secrets, tokens, IPs or stage hostnames.
