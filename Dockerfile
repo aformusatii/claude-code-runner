@@ -3,7 +3,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1: install all dependencies and build the web app.
 # ---------------------------------------------------------------------------
-FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS build
 WORKDIR /app
 
 # Copy only the manifests first, so the `npm ci` layer is cached until a
@@ -24,7 +24,7 @@ RUN npm run build \
 # Stage 2: the runtime image. Production dependencies, the API source (Node
 # runs the .ts files directly), migrations and the built web app.
 # ---------------------------------------------------------------------------
-FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS runtime
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Tools Claude Code reaches for while working on projects, plus an interactive
