@@ -54,8 +54,18 @@ replaces the old manual "check the tools as uid 1000" step.
   merge tree equal the tested tree.
 - The image is built once per PR (`:pr-N`, `:sha-<head>`, `:tree-<tree>`) and
   promoted on merge; nothing is rebuilt after merge.
-- Deploys are explicit and owner-requested via `runner-deploy` (Phase 3).
-  Agents never deploy on their own initiative.
+- Deploys are explicit and owner-requested via `runner-deploy`; never
+  `docker compose up` against the stage. Agents never deploy on their own
+  initiative.
+- The stage launcher is a **copy** in the stage folder, updated deliberately
+  from `deploy/runner-deploy.sh`. The stage compose is a copy too; a compose
+  change reaches it only when someone copies it.
+- One PR at a time on stage. A failed deploy restores the previous image and
+  `runner.db` automatically; `rollback --restore-db` is for a migration that is
+  not expand-only.
+- Migrations are expand-then-contract: a PR only adds (tables, nullable or
+  defaulted columns), so the previous image still runs. A contract PR says so
+  in its description.
 
 ## Dependencies and supply chain
 

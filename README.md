@@ -97,6 +97,26 @@ gh attestation verify oci://ghcr.io/aformusatii/claude-code-runner:0.1.0 \
   -R aformusatii/claude-code-runner
 ```
 
+### Deploying the stage
+
+The live runner runs from a stage folder, not this checkout. The stage holds a
+copy of `deploy/runner-deploy.sh` as `./runner-deploy` (a copy, never a
+symlink):
+
+```bash
+./runner-deploy status
+./runner-deploy pr 42
+./runner-deploy main
+./runner-deploy version 0.1.0
+./runner-deploy rollback [--restore-db]
+```
+
+A deploy resolves the tag to a digest, verifies the build attestation, waits
+for idle sessions (or `--force`), backs up `runner.db`, pins `RUNNER_IMAGE`,
+restarts, and rolls back to the previous image and database if the new image is
+unhealthy. It never builds or tests an image, never deploys a fork, and never
+prints `.env` or `runner.env`. Use `--no-follow` when calling it from an agent.
+
 ---
 
 ## Development

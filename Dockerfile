@@ -78,6 +78,9 @@ COPY --from=build /app/apps/api/package.json ./apps/api/
 COPY --from=build /app/apps/api/src ./apps/api/src
 COPY --from=build /app/apps/api/drizzle ./apps/api/drizzle
 COPY --from=build /app/apps/web/dist ./apps/web/dist
+# The deploy tool ships inside the image, so a stage can run it without a
+# checkout or a local Node. Only the runtime files; not the tests/tsconfig.
+COPY --from=build /app/deploy/lib.ts /app/deploy/runner-deploy.ts /app/deploy/runner-deploy.sh ./deploy/
 
 # The SDK ships the Claude Code binary for this platform as an optional
 # dependency. Linking it as `claude` gives the owner `claude /login`,

@@ -37,6 +37,14 @@ export default defineConfig({
           environment: 'node',
         },
       },
+      {
+        test: {
+          name: 'deploy',
+          root: './deploy',
+          include: ['*.test.ts'],
+          environment: 'node',
+        },
+      },
     ],
   },
 });
