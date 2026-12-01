@@ -8,6 +8,8 @@
 
 Run [Claude Code](https://code.claude.com) sessions in your project folders, in a Docker container, from a voice assistant, an MCP client or the browser.
 
+**How to change this repo:** [`docs/WORKFLOW.md`](docs/WORKFLOW.md) — request → plan → PR → checks → release → deploy, step by step.
+
 One session engine, three front doors:
 
 | Door | For |

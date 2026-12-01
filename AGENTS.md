@@ -42,6 +42,8 @@ replaces the old manual "check the tools as uid 1000" step.
   links it with `Closes #N`; the squash commit is the PR title + body.
 - The owner starts work with `/plan N` and `/ship N`; `docs/agents/ship.md` is
   the procedure. Both stop at a green PR; merging and deploying stay separate.
+- Owner-facing walkthrough (steps, checks, deploy, troubleshooting):
+  `docs/WORKFLOW.md`.
 - `main` is protected by the `main` ruleset: every change goes through a pull
   request, small fixes included. PR titles are Conventional Commits
   (`feat:`, `fix:`, `docs:` …); the prefix drives the type label, the version

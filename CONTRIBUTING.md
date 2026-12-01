@@ -4,6 +4,8 @@ Every change follows one path: **issue → plan → PR → checks → merge → 
 → deploy**. There is no second path for small fixes: the `main` ruleset
 requires a pull request and a green `test` check.
 
+The owner-facing, step-by-step version is [`docs/WORKFLOW.md`](docs/WORKFLOW.md).
+
 ## 1. Open a request
 
 Use **Change request** (`.github/ISSUE_TEMPLATE/change-request.yml`). It asks
