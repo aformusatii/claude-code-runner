@@ -45,8 +45,19 @@ baseline, so the history before the pipeline does not become a release.
 
 ## 5. Deploy
 
-Explicit and on request only, via `runner-deploy` (Phase 3). A merge to `main`
-does not deploy by itself.
+Explicit and on request only, via `./runner-deploy` in the stage folder. A
+merge to `main` does not deploy by itself.
+
+```bash
+./runner-deploy status
+./runner-deploy pr 42
+./runner-deploy main
+./runner-deploy version 0.1.0
+./runner-deploy rollback [--restore-db]
+```
+
+It waits for idle sessions, backs up `runner.db`, pins the digest, and rolls
+back automatically if the new image is unhealthy.
 
 ## Labels
 
