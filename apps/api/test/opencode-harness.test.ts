@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'vitest';
 import { OpenCodeClient } from '../src/engine/harness/opencode/client.ts';
-import { createOpenCodeHarness } from '../src/engine/harness/opencode/index.ts';
+import { answersToFormReply, createOpenCodeHarness } from '../src/engine/harness/opencode/index.ts';
 import { opencodeChildEnv } from '../src/engine/harness/opencode/server.ts';
+import type { FormInfo } from '../src/engine/harness/opencode/types.ts';
 import type {
   HarnessEvent,
   HarnessPromptAnswer,
@@ -166,34 +167,32 @@ describe('opencode harness', () => {
     assert.equal(askCalls.length, 2);
   });
 
-  it('maps a form to a question prompt and replies with the field answers', async () => {
+  // OpenCode's real `form.created` nests the session id in `form`; the turn only
+  // ends once the form is answered, so a dropped event hangs the session.
+  function emitForm(fake: FakeOpenCodeServer, sessionID: string, fields: unknown[]) {
+    fake.emit('form.created', { form: { id: 'frm_1', sessionID, title: 'Pick a color', fields } });
+  }
+  const colorField = {
+    key: 'color',
+    title: 'Color',
+    type: 'string',
+    options: [
+      { value: 'red', label: 'Red', description: '' },
+      { value: 'blue', label: 'Blue', description: '' },
+    ],
+  };
+
+  it('maps a form to a question prompt, replies with option values, and finishes the turn', async () => {
     const { fake, query, askCalls, setAsk } = await setup();
-    fake.onPrompt = (sessionID) => {
-      fake.emit('form.created', {
-        sessionID,
-        form: {
-          id: 'frm_1',
-          sessionID,
-          title: 'Pick a color',
-          fields: [
-            {
-              key: 'color',
-              title: 'Color',
-              type: 'string',
-              options: [
-                { value: 'red', label: 'Red', description: '' },
-                { value: 'blue', label: 'Blue', description: '' },
-              ],
-            },
-          ],
-        },
-      });
-      fake.emit('session.execution.succeeded', { sessionID });
-    };
-    setAsk(async () => ({ kind: 'answers', answers: ['red'] }));
-    await collect(query());
+    fake.onPrompt = (sessionID) => emitForm(fake, sessionID, [colorField]);
+    setAsk(async () => ({ kind: 'answers', answers: ['Red'] }));
+    const done = collect(query());
 
     await waitFor(() => fake.formReplies.length === 1 && fake.formReplies[0]);
+    fake.emit('session.execution.succeeded', { sessionID: 'ses_1' });
+    const events = await done;
+
+    assert.equal(events.at(-1)?.type, 'result');
     assert.equal(askCalls[0]!.kind, 'question');
     assert.deepEqual((askCalls[0] as { questions: unknown }).questions, [
       {
@@ -207,6 +206,68 @@ describe('opencode harness', () => {
       },
     ]);
     assert.deepEqual(fake.formReplies[0], { sessionID: 'ses_1', formID: 'frm_1', answer: { color: 'red' } });
+  });
+
+  it('cancels the form when the question is declined', async () => {
+    const { fake, query, setAsk } = await setup();
+    fake.onPrompt = (sessionID) => emitForm(fake, sessionID, [colorField]);
+    setAsk(async () => ({ kind: 'deny', message: 'No answer in time' }));
+    const done = collect(query());
+
+    await waitFor(() => fake.formCancels.length === 1 && fake.formCancels[0]);
+    fake.emit('session.execution.succeeded', { sessionID: 'ses_1' });
+    await done;
+
+    assert.deepEqual(fake.formCancels, [
+      { sessionID: 'ses_1', formID: 'frm_1', message: 'No answer in time' },
+    ]);
+    assert.equal(fake.formReplies.length, 0);
+  });
+
+  it('falls back to cancelling with the answer when OpenCode rejects the reply', async () => {
+    const { fake, query, setAsk } = await setup();
+    fake.rejectFormReplies = true;
+    fake.onPrompt = (sessionID) => emitForm(fake, sessionID, [colorField]);
+    setAsk(async () => ({ kind: 'text', text: 'search YouTube for something good' }));
+    const done = collect(query());
+
+    await waitFor(() => fake.formCancels.length === 1 && fake.formCancels[0]);
+    fake.emit('session.execution.succeeded', { sessionID: 'ses_1' });
+    await done;
+
+    assert.deepEqual(fake.formCancels, [
+      {
+        sessionID: 'ses_1',
+        formID: 'frm_1',
+        message: 'The user answered: search YouTube for something good',
+      },
+    ]);
+  });
+
+  it('coerces answers to each field type', () => {
+    const form = {
+      id: 'frm_1',
+      sessionID: 'ses_1',
+      title: 'Form',
+      fields: [
+        colorField as FormInfo['fields'][number],
+        {
+          key: 'tags',
+          type: 'multiselect' as const,
+          options: [
+            { value: 'a', label: 'Alpha' },
+            { value: 'b', label: 'Beta' },
+          ],
+        },
+        { key: 'ok', type: 'boolean' as const },
+        { key: 'count', type: 'integer' as const },
+        { key: 'note', type: 'string' as const },
+      ],
+    };
+    assert.deepEqual(
+      answersToFormReply(form, { kind: 'answers', answers: ['blue', ['Alpha', 'Beta'], 'true', '3', 'hi'] }),
+      { color: 'blue', tags: ['a', 'b'], ok: true, count: 3, note: 'hi' },
+    );
   });
 
   it('interrupts via the server after the session is known', async () => {

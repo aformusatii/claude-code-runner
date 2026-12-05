@@ -192,7 +192,13 @@ function askPermission(
     .catch(() => undefined);
 }
 
-/** Fire-and-forget: answer a form (OpenCode's question tool) once the Session resolves it. */
+/**
+ * Fire-and-forget: answer a form (OpenCode's question tool) once the Session
+ * resolves it. OpenCode blocks the turn until the form is replied to or
+ * cancelled, so every path ends in one of the two: a decline cancels, and a
+ * reply OpenCode rejects (e.g. a free-text answer to a fixed-choice field) falls
+ * back to a cancel that carries the user's words to the model.
+ */
 function askForm(
   client: OpenCodeClient,
   opts: HarnessQueryOptions,
@@ -200,12 +206,21 @@ function askForm(
   event: { data: Record<string, unknown> },
 ): void {
   const form = event.data.form as FormInfo | undefined;
-  if (!form || !Array.isArray(form.fields) || form.fields.length === 0) return;
+  if (!form?.id || !Array.isArray(form.fields) || form.fields.length === 0) return;
   const questions = formToQuestions(form);
   void opts
     .ask({ kind: 'question', questions })
     .then(async (answer) => {
-      await client.replyForm(sessionId, form.id, answersToFormReply(form, answer)).catch(() => undefined);
+      if (answer.kind === 'deny' || answer.kind === 'allow') {
+        const message = answer.kind === 'deny' ? answer.message : undefined;
+        await client.cancelForm(sessionId, form.id, message ?? 'The user declined to answer.');
+        return;
+      }
+      try {
+        await client.replyForm(sessionId, form.id, answersToFormReply(form, answer));
+      } catch {
+        await client.cancelForm(sessionId, form.id, `The user answered: ${describeFormAnswer(answer)}`);
+      }
     })
     .catch(() => undefined);
 }
@@ -232,20 +247,55 @@ function formToQuestions(form: FormInfo): Question[] {
   });
 }
 
-function answersToFormReply(form: FormInfo, answer: HarnessPromptAnswer): Record<string, unknown> {
-  if (answer.kind === 'text') {
-    return { [form.fields[0]?.key ?? 'answer']: answer.text };
+type FormField = FormInfo['fields'][number];
+
+/**
+ * The runner's front doors answer with option LABELS (or free text); OpenCode
+ * validates against option VALUES and the field's type, so translate both.
+ */
+export function answersToFormReply(
+  form: FormInfo,
+  answer: Extract<HarnessPromptAnswer, { kind: 'answers' | 'text' }>,
+): Record<string, unknown> {
+  const values = answer.kind === 'text' ? [answer.text] : answer.answers;
+  const reply: Record<string, unknown> = {};
+  form.fields.forEach((field, index) => {
+    const value = values[index];
+    if (value !== undefined) reply[field.key] = toFieldValue(field, value);
+  });
+  return reply;
+}
+
+function toFieldValue(field: FormField, value: string | string[]): unknown {
+  const parts = Array.isArray(value) ? value : [value];
+  switch (field.type) {
+    case 'multiselect':
+      return parts.map((part) => optionValue(field, part));
+    case 'boolean':
+      return /^(true|yes)$/i.test(parts[0] ?? '');
+    case 'number':
+    case 'integer': {
+      const number = Number(parts[0]);
+      return Number.isFinite(number) ? number : parts[0];
+    }
+    default:
+      return optionValue(field, parts.join(', '));
   }
-  if (answer.kind === 'answers') {
-    const reply: Record<string, unknown> = {};
-    form.fields.forEach((field, index) => {
-      const value = answer.answers[index];
-      if (value !== undefined) reply[field.key] = value;
-    });
-    return reply;
-  }
-  // A decline has no OpenCode form equivalent; send an empty answer.
-  return {};
+}
+
+function optionValue(field: FormField, answer: string): string {
+  const options = field.options ?? [];
+  const lower = answer.toLowerCase();
+  const match =
+    options.find((option) => option.label === answer) ??
+    options.find((option) => option.value === answer) ??
+    options.find((option) => option.label.toLowerCase() === lower);
+  return match ? match.value : answer;
+}
+
+function describeFormAnswer(answer: Extract<HarnessPromptAnswer, { kind: 'answers' | 'text' }>): string {
+  if (answer.kind === 'text') return answer.text;
+  return answer.answers.map((value) => (Array.isArray(value) ? value.join(', ') : value)).join('; ');
 }
 
 async function readFirst(input: HarnessInput): Promise<string | null> {

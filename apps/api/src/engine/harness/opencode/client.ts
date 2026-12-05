@@ -128,6 +128,12 @@ export class OpenCodeClient {
     await this.request('POST', `/api/session/${id}/form/${formId}/reply`, { answer });
   }
 
+  /** Cancels a pending form; the question tool returns `message` to the model as the reason. */
+  async cancelForm(id: string, formId: string, message?: string): Promise<void> {
+    const query = message ? `?message=${encodeURIComponent(message)}` : '';
+    await this.request('DELETE', `/api/session/${id}/form/${formId}${query}`);
+  }
+
   // --- providers, credentials, models ----------------------------------------
 
   async listModels(): Promise<{ id: string; name: string; providerID: string }[]> {
@@ -252,7 +258,7 @@ export class OpenCodeClient {
   }
 
   private dispatch(event: OpenCodeEvent): void {
-    const sessionID = String(event.data.sessionID ?? '');
+    const sessionID = eventSessionId(event);
     for (const subscriber of [...this.subscribers]) {
       if (subscriber.sessionID === '*' || subscriber.sessionID === sessionID) subscriber.deliver(event);
     }
@@ -269,6 +275,19 @@ export class OpenCodeClient {
     for (const subscriber of [...this.subscribers]) subscriber.close();
     this.subscribers.clear();
   }
+}
+
+/**
+ * The session an event belongs to. Most session events carry `data.sessionID`,
+ * but `form.created` (the question tool) nests it as `data.form.sessionID`:
+ * routing only by the top-level id dropped every question, so OpenCode waited
+ * on a form nobody saw and the turn never ended.
+ */
+export function eventSessionId(event: OpenCodeEvent): string {
+  if (typeof event.data.sessionID === 'string') return event.data.sessionID;
+  const form = event.data.form as { sessionID?: unknown } | undefined;
+  if (form && typeof form.sessionID === 'string') return form.sessionID;
+  return '';
 }
 
 /**

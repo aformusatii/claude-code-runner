@@ -68,7 +68,9 @@ export interface FormInfo {
   id: string;
   sessionID: string;
   title: string;
-  fields: Array<FormFieldBase & { type?: 'string' | 'multiselect' | 'boolean' | 'number' }>;
+  fields: Array<
+    FormFieldBase & { type?: 'string' | 'multiselect' | 'boolean' | 'number' | 'integer' | 'external' }
+  >;
 }
 
 /** The `data` payload of each SSE event the harness cares about. */
