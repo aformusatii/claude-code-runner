@@ -13,7 +13,7 @@ import type {
 import { agentIdFor } from './agents.ts';
 import type { OpenCodeClient } from './client.ts';
 import { matchModel, toModelRef } from './models.ts';
-import { type OpenCodeBackend, OpenCodeServer } from './server.ts';
+import { type OpenCodeBackend, OpenCodeServer, opencodeShellEnv } from './server.ts';
 import type { FormInfo, ModelRef } from './types.ts';
 
 /**
@@ -76,6 +76,19 @@ async function* run(
   const sessionId = opts.resumeId ?? (await client.createSession({ location: { directory: opts.cwd } })).id;
   track(client, sessionId);
   yield { type: 'init', sessionId };
+
+  // Every turn, not once per session: OpenCode forgets the session environment
+  // when the server restarts, and the shell then falls back to the server's own
+  // env, database and password included. A failure fails the turn rather than
+  // letting the agent run with that env.
+  try {
+    await client.setEnvironment(sessionId, opencodeShellEnv());
+  } catch (error) {
+    throw new Error(
+      `Could not isolate the OpenCode shell environment (${error instanceof Error ? error.message : String(error)}). ` +
+        'Use an OpenCode version with PUT /api/session/{id}/environment (v2.3.0 has it).',
+    );
+  }
 
   await client.setAgent(sessionId, agentIdFor(opts.options.permissionMode));
   if (opts.options.model) await client.setModel(sessionId, await modelRef(client, opts.options.model));

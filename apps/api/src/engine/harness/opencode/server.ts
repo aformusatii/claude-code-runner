@@ -146,12 +146,14 @@ function run(binary: string, args: string[]): Promise<void> {
  * (OPENCODE_DB), so that DB under DATA_DIR/opencode is what isolates the
  * runner's provider keys from the user's own OpenCode.
  *
- * The XDG_* dirs are deliberately NOT overridden: OpenCode's shell tool
- * inherits this env, and redirecting XDG_CONFIG_HOME/XDG_DATA_HOME would break
- * the agent's own commands (gh auth, git global config, npm cache). Only
- * OpenCode's logs/cache land in the normal XDG dirs, and the user's global
- * OpenCode config is loaded, which is parity with Claude's `user` setting
- * source. Exported so this invariant is testable without spawning a binary.
+ * The XDG_* dirs are deliberately NOT overridden: redirecting
+ * XDG_CONFIG_HOME/XDG_DATA_HOME would break the agent's own commands (gh auth,
+ * git global config, npm cache). Only OpenCode's logs/cache land in the normal
+ * XDG dirs, and the user's global OpenCode config is loaded, which is parity
+ * with Claude's `user` setting source. Exported so this invariant is testable
+ * without spawning a binary.
+ *
+ * The agent's shell does NOT get this env: see opencodeShellEnv.
  */
 export function opencodeChildEnv(config: Config, password: string): NodeJS.ProcessEnv {
   const dir = path.join(config.dataDir, 'opencode');
@@ -162,6 +164,32 @@ export function opencodeChildEnv(config: Config, password: string): NodeJS.Proce
     OPENCODE_CONFIG_DIR: path.join(dir, 'config'),
     OPENCODE_CONFIG_CONTENT: runnerAgentsConfig(),
   };
+}
+
+/** What makes a process the runner's OpenCode server rather than the user's OpenCode. */
+const SERVER_ONLY_ENV = new Set([
+  'OPENCODE_DB',
+  'OPENCODE_PASSWORD',
+  'OPENCODE_SERVER_PASSWORD',
+  'OPENCODE_CONFIG_DIR',
+  'OPENCODE_CONFIG_CONTENT',
+]);
+
+/**
+ * The environment of the agent's shell commands: the runner's (minus its own
+ * secrets, via childEnv) WITHOUT the server's identity. OpenCode's shell tool
+ * otherwise inherits the server's env, so an agent running `opencode reload`
+ * or `opencode api …` started a background `opencode serve --service` on the
+ * runner's database. That server then resumed every unfinished runner session
+ * on its own, days later, outside the runner (issue #31). With these keys gone,
+ * agent-run `opencode` behaves like the user's own OpenCode.
+ */
+export function opencodeShellEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const shell: Record<string, string> = {};
+  for (const [key, value] of Object.entries(childEnv(env))) {
+    if (value !== undefined && !SERVER_ONLY_ENV.has(key)) shell[key] = value;
+  }
+  return shell;
 }
 
 function findFreePort(): Promise<number> {
