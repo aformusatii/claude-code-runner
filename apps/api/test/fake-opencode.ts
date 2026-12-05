@@ -40,6 +40,9 @@ export class FakeOpenCodeServer {
 
   permissionReplies: { sessionID: string; requestID: string; decision: string; message?: string }[] = [];
   formReplies: { sessionID: string; formID: string; answer: Record<string, unknown> }[] = [];
+  formCancels: { sessionID: string; formID: string; message: string | null }[] = [];
+  /** When set, form replies fail like OpenCode's FormInvalidAnswerError. */
+  rejectFormReplies = false;
   prompts: { sessionID: string; text: string }[] = [];
   agents: string[] = [];
   modelsSet: ModelRef[] = [];
@@ -147,7 +150,24 @@ export class FakeOpenCodeServer {
         res.writeHead(204).end();
         return;
       }
+      const formCancel = rest.match(/^form\/(frm_\d+)$/);
+      if (method === 'DELETE' && formCancel) {
+        this.formCancels.push({
+          sessionID,
+          formID: formCancel[1]!,
+          message: url.searchParams.get('message'),
+        });
+        res.writeHead(204).end();
+        return;
+      }
       const formReply = rest.match(/^form\/(frm_\d+)\/reply$/);
+      if (method === 'POST' && formReply && this.rejectFormReplies) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({ _tag: 'FormInvalidAnswerError', id: formReply[1], message: 'invalid answer' }),
+        );
+        return;
+      }
       if (method === 'POST' && formReply) {
         const formID = formReply[1]!;
         this.formReplies.push({
