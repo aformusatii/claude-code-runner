@@ -95,6 +95,14 @@ export class OpenCodeClient {
     await this.request('POST', `/api/session/${id}/interrupt`);
   }
 
+  /**
+   * Replaces the environment of the session's shell commands. OpenCode keeps it
+   * in memory only, so it is lost when the server restarts.
+   */
+  async setEnvironment(id: string, variables: Record<string, string>): Promise<void> {
+    await this.request('PUT', `/api/session/${id}/environment`, { variables });
+  }
+
   async setAgent(id: string, agent: string): Promise<void> {
     await this.request('POST', `/api/session/${id}/agent`, { agent });
   }

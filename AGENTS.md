@@ -120,6 +120,11 @@ e2e/                      Playwright specs + the fake-Claude production entry
   (`idle`, `lastResult.ok=false`), not `failed`.
 - **`API_TOKEN` and `WEBHOOK_TOKEN` never reach Claude's environment**
   (`engine/child-env.ts`).
+- **The runner's OpenCode server identity never reaches the agent's shell.**
+  `OPENCODE_DB`, `OPENCODE_PASSWORD` and the injected config stay on `opencode serve`;
+  every turn sets the session's shell environment (`opencodeShellEnv`) because
+  OpenCode forgets it on restart. Otherwise an agent's `opencode …` starts a
+  second server on the runner's database that resumes old sessions on its own.
 - **Project paths never resolve outside `WORKSPACE_ROOT`** (realpath check).
 - **Every front door goes through `engine/service.ts`.** Hono routes and MCP
   tools call the same functions; no business rule or validation exists twice.

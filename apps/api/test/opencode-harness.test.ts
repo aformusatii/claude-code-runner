@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'vitest';
 import { OpenCodeClient } from '../src/engine/harness/opencode/client.ts';
 import { answersToFormReply, createOpenCodeHarness } from '../src/engine/harness/opencode/index.ts';
-import { opencodeChildEnv } from '../src/engine/harness/opencode/server.ts';
+import { opencodeChildEnv, opencodeShellEnv } from '../src/engine/harness/opencode/server.ts';
 import type { FormInfo } from '../src/engine/harness/opencode/types.ts';
 import type {
   HarnessEvent,
@@ -93,6 +93,31 @@ describe('opencode harness', () => {
     assert.deepEqual(fake.prompts, [{ sessionID: 'ses_42', text: 'hello' }]);
     assert.deepEqual(fake.agents, ['runner-plan']);
     assert.deepEqual(fake.modelsSet, [{ id: 'deepseek-chat', providerID: 'deepseek' }]);
+  });
+
+  it("sets the session's shell environment on every turn, before the prompt", async () => {
+    const { fake, query } = await setup();
+    const environmentsAtPrompt: number[] = [];
+    fake.onPrompt = (sessionID) => {
+      environmentsAtPrompt.push(fake.environments.length);
+      fake.emit('session.execution.succeeded', { sessionID });
+    };
+    await collect(query());
+    // A resumed turn sets it again: OpenCode forgets it when the server restarts.
+    await collect(query({ resumeId: 'ses_1' }));
+    assert.deepEqual(
+      fake.environments.map((entry) => entry.sessionID),
+      ['ses_1', 'ses_1'],
+    );
+    assert.deepEqual(environmentsAtPrompt, [1, 2]);
+    assert.equal(fake.environments[0]?.variables.PATH, process.env.PATH);
+  });
+
+  it('fails the turn without prompting when the shell environment cannot be set', async () => {
+    const { fake, query } = await setup();
+    fake.rejectEnvironment = true;
+    await assert.rejects(collect(query()), /Could not isolate the OpenCode shell environment/);
+    assert.equal(fake.prompts.length, 0);
   });
 
   it('resolves a saved bare model ID and surfaces a structured failure', async () => {
@@ -336,5 +361,33 @@ describe('opencode harness', () => {
       delete process.env.API_TOKEN;
       delete process.env.WEBHOOK_TOKEN;
     }
+  });
+
+  it("keeps the server's identity and the runner tokens out of the agent's shell", () => {
+    const config = testConfig();
+    const shell = opencodeShellEnv({
+      ...opencodeChildEnv(config, 'pw'),
+      OPENCODE_SERVER_PASSWORD: 'server-pw',
+      API_TOKEN: 'secret-api-token',
+      WEBHOOK_TOKEN: 'secret-webhook-token',
+      PATH: '/usr/bin',
+      XDG_CONFIG_HOME: '/home/node/.config',
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+    });
+    for (const key of [
+      'OPENCODE_DB',
+      'OPENCODE_PASSWORD',
+      'OPENCODE_SERVER_PASSWORD',
+      'OPENCODE_CONFIG_DIR',
+      'OPENCODE_CONFIG_CONTENT',
+      'API_TOKEN',
+      'WEBHOOK_TOKEN',
+    ]) {
+      assert.equal(shell[key], undefined, key);
+    }
+    // Everything else stays, so the agent's gh/git/npm and its own opencode keep working.
+    assert.equal(shell.PATH, '/usr/bin');
+    assert.equal(shell.XDG_CONFIG_HOME, '/home/node/.config');
+    assert.equal(shell.OPENCODE_DISABLE_AUTOUPDATE, '1');
   });
 });

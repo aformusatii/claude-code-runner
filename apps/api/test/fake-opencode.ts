@@ -44,6 +44,9 @@ export class FakeOpenCodeServer {
   /** When set, form replies fail like OpenCode's FormInvalidAnswerError. */
   rejectFormReplies = false;
   prompts: { sessionID: string; text: string }[] = [];
+  environments: { sessionID: string; variables: Record<string, string> }[] = [];
+  /** When set, PUT environment fails like an OpenCode without the endpoint. */
+  rejectEnvironment = false;
   agents: string[] = [];
   modelsSet: ModelRef[] = [];
   keysSet: string[] = [];
@@ -112,6 +115,17 @@ export class FakeOpenCodeServer {
     if (match) {
       const sessionID = match[1]!;
       const rest = match[2] ?? '';
+      if (method === 'PUT' && rest === 'environment') {
+        if (this.rejectEnvironment) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Not Found' }));
+          return;
+        }
+        const variables = (body as { variables: Record<string, string> }).variables;
+        this.environments.push({ sessionID, variables });
+        res.writeHead(204).end();
+        return;
+      }
       if (method === 'POST' && rest === 'agent') {
         this.agents.push(String((body as { agent?: string }).agent ?? ''));
         res.writeHead(204).end();
