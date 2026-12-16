@@ -39,7 +39,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "shadcn": "^4.22.0",
     "tailwindcss": "^4.3.3",
-    "vite": "^8.3.4",
+    "vite": "^8.4.4",
     "vite-plugin-pwa": "^2.0.0",
     "workbox-window": "^7.4.1"
   }
